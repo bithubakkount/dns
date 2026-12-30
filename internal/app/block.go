@@ -1,0 +1,205 @@
+package app
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/miekg/dns"
+)
+
+// DefaultBlockList is a widely used, MIT-licensed list of ad and tracker hosts.
+const DefaultBlockList = "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
+
+const maxBlockListBytes = 64 << 20
+
+type nameSet map[string]struct{}
+
+func newNameSet(names []string) nameSet {
+	set := make(nameSet, len(names))
+	for _, n := range names {
+		set[normalizeName(strings.TrimPrefix(n, "*."))] = struct{}{}
+	}
+	return set
+}
+
+// blocker decides which names are refused. A listed name covers its subdomains.
+type blocker struct {
+	allow, block nameSet
+	listed       atomic.Pointer[nameSet] // downloaded, replaced as a whole
+}
+
+func newBlocker(c Config) *blocker {
+	b := &blocker{allow: newNameSet(c.Blocking.Allow), block: newNameSet(c.Blocking.Block)}
+	b.listed.Store(&nameSet{})
+	return b
+}
+
+func (b *blocker) size() int { return len(*b.listed.Load()) + len(b.block) }
+
+// verdict looks for the most specific rule about name. An allow rule wins over
+// a block rule for the same name.
+func (b *blocker) verdict(name string) (blocked, allowed bool) {
+	listed := *b.listed.Load()
+	for name = normalizeName(name); name != ""; {
+		if _, ok := b.allow[name]; ok {
+			return false, true
+		}
+		if _, ok := b.block[name]; ok {
+			return true, false
+		}
+		if _, ok := listed[name]; ok {
+			return true, false
+		}
+		_, name, _ = strings.Cut(name, ".")
+	}
+	return false, false
+}
+
+// parseBlockList reads hosts files, plain lists of domains and the simple
+// "||domain^" rules of ad blocker lists. It skips whatever it does not know.
+func parseBlockList(r io.Reader, into nameSet) error {
+	lines := bufio.NewScanner(r)
+	lines.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for lines.Scan() {
+		line, _, _ := strings.Cut(lines.Text(), "#")
+		fields := strings.Fields(line)
+		if len(fields) == 0 || strings.HasPrefix(fields[0], "!") {
+			continue
+		}
+		if net.ParseIP(fields[0]) != nil {
+			fields = fields[1:]
+		} else if len(fields) > 1 {
+			continue
+		}
+		for _, name := range fields {
+			if rule, ok := strings.CutPrefix(name, "||"); ok {
+				if name, ok = strings.CutSuffix(rule, "^"); !ok {
+					continue // has options, so it does not cover the whole domain
+				}
+			}
+			name = normalizeName(strings.TrimPrefix(name, "*."))
+			// A name without a dot would block a whole top-level domain.
+			if !strings.Contains(name, ".") || strings.ContainsAny(name, "/*|^$@:") || net.ParseIP(name) != nil {
+				continue
+			}
+			if _, ok := dns.IsDomainName(name); ok {
+				into[name] = struct{}{}
+			}
+		}
+	}
+	return lines.Err()
+}
+
+func (s *Server) readBlockList(ctx context.Context, source string) ([]byte, error) {
+	if !strings.HasPrefix(source, "https://") {
+		return os.ReadFile(source)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source, nil)
+	if err != nil {
+		return nil, err
+	}
+	// The same client as for DoH: it follows the Tor setting and does not
+	// depend on this resolver to find the server.
+	resp, err := s.dohClient().Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBlockListBytes+1))
+	if err == nil && len(b) > maxBlockListBytes {
+		err = errors.New("list is too big")
+	}
+	return b, err
+}
+
+// loadBlockLists replaces the downloaded names. If a list fails, names already
+// in use stay in use; if there are none yet, the lists that did load are used.
+func (s *Server) loadBlockLists(ctx context.Context) error {
+	all := nameSet{}
+	var errs []error
+	for _, source := range s.cfg.Blocking.Lists {
+		one := nameSet{}
+		b, err := s.readBlockList(ctx, source)
+		if err == nil {
+			err = parseBlockList(bytes.NewReader(b), one)
+		}
+		if err == nil && len(one) == 0 {
+			err = errors.New("no domains found in it")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", source, err))
+			continue
+		}
+		maps.Copy(all, one)
+	}
+	if len(errs) == 0 || len(*s.blocker.listed.Load()) == 0 {
+		s.blocker.listed.Store(&all)
+	}
+	return errors.Join(errs...)
+}
+
+// keepBlockLists loads the lists and refreshes them until ctx ends.
+func (s *Server) keepBlockLists(ctx context.Context) {
+	retry := 10 * time.Second
+	for {
+		loadCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		err := s.loadBlockLists(loadCtx)
+		cancel()
+		wait := s.cfg.Blocking.Refresh.Std()
+		if err == nil {
+			s.logger.Info("block lists loaded", "domains", s.blocker.size())
+			retry = 10 * time.Second
+		} else if ctx.Err() == nil {
+			s.logger.Warn("block list not loaded", "error", err, "retry_in", retry.String(), "domains_in_use", s.blocker.size())
+			wait = min(retry, wait)
+			retry = min(2*retry, time.Hour)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// blockedReply gives an address that leads nowhere. Browsers give up on it at
+// once, where some keep retrying after an error.
+func blockedReply(r *dns.Msg) *dns.Msg {
+	q := r.Question[0]
+	m := new(dns.Msg)
+	m.SetReply(r)
+	switch q.Qtype {
+	case dns.TypeA:
+		m.Answer = []dns.RR{localRR(q.Name, dns.TypeA, "0.0.0.0")}
+	case dns.TypeAAAA:
+		m.Answer = []dns.RR{localRR(q.Name, dns.TypeAAAA, "::")}
+	}
+	return m
+}
+
+// hidesBlocked reports whether an answer leads to a blocked name through an
+// alias, which is how some trackers pose as part of the site itself.
+func (s *Server) hidesBlocked(msg *dns.Msg) bool {
+	for _, rr := range msg.Answer {
+		if c, ok := rr.(*dns.CNAME); ok {
+			if blocked, _ := s.blocker.verdict(c.Target); blocked {
+				return true
+			}
+		}
+	}
+	return false
+}

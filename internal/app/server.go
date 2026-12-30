@@ -34,7 +34,10 @@ type Server struct {
 	group                        singleflight.Group
 	limiter                      *rate.Limiter
 	clientLimiter                *clientLimiter
-	rebinds                      atomic.Uint64
+	rebinds, blocked, rescued    atomic.Uint64
+	blocker                      *blocker
+	forwards                     []forwardZone
+	asksHome                     bool // an upstream is in the private network
 	total, hits, misses, refused atomic.Uint64
 	upstreamFails                atomic.Uint64
 	upstreams                    []*upstream
@@ -61,7 +64,15 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{cfg: cfg, upstreams: ups, dialer: bootstrapDialer(cfg.Upstreams.Bootstrap), started: time.Now(), cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}, nil
+	forwards, err := parseForwards(cfg)
+	if err != nil {
+		return nil, err
+	}
+	asksHome := false
+	for _, u := range ups {
+		asksHome = asksHome || u.private()
+	}
+	return &Server{cfg: cfg, blocker: newBlocker(cfg), forwards: forwards, asksHome: asksHome, upstreams: ups, dialer: bootstrapDialer(cfg.Upstreams.Bootstrap), started: time.Now(), cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}, nil
 }
 
 func (s *Server) Start(ctx context.Context) error {
@@ -188,6 +199,9 @@ func (s *Server) Start(ctx context.Context) error {
 	s.ready.Store(true)
 	s.logger.Info("localdns started", "dns", addr, "http", httpAddr, "version", Version)
 	go s.warmUp(ctx)
+	if s.cfg.BlockAds {
+		go s.keepBlockLists(ctx)
+	}
 
 	select {
 	case <-ctx.Done():
@@ -273,13 +287,32 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 		s.reply(w, r, local)
 		return
 	}
+	if special, ok := s.specialName(r); ok {
+		s.reply(w, r, special)
+		return
+	}
+	blocked, allowed := s.blocker.verdict(r.Question[0].Name)
+	if blocked {
+		s.block(w, r)
+		return
+	}
 	msg, err := s.lookup(ctx, r.Question[0], wantsDNSSEC(r), r.CheckingDisabled)
 	if err != nil {
 		s.logger.Debug("lookup failed", "name", r.Question[0].Name, "error", err)
 		fail(dns.RcodeServerFailure)
 		return
 	}
+	if !allowed && s.hidesBlocked(msg) {
+		s.block(w, r)
+		return
+	}
 	s.reply(w, r, msg)
+}
+
+func (s *Server) block(w dns.ResponseWriter, r *dns.Msg) {
+	s.blocked.Add(1)
+	blockedQueries.Inc()
+	s.reply(w, r, blockedReply(r))
 }
 
 func wantsDNSSEC(r *dns.Msg) bool {
@@ -352,8 +385,23 @@ func (s *Server) lookupRaw(ctx context.Context, q dns.Question, do, cd bool) (*d
 	s.misses.Add(1)
 	cacheMisses.Inc()
 
+	// With every server down, trying again takes longer than clients wait. Use
+	// an old answer right away and look for a better one in the background.
+	if s.allDown(q.Name) {
+		if msg := s.cache.GetExpired(ctx, key); msg != nil {
+			s.rescued.Add(1)
+			go s.refresh(key, q, do, cd)
+			return msg, nil
+		}
+	}
+
 	v, err, _ := s.group.Do(key, func() (interface{}, error) { return s.resolve(ctx, key, q, do, cd) })
 	if err != nil {
+		// The lookup may have used up ctx, but the cache is still there.
+		if msg := s.cache.GetExpired(context.WithoutCancel(ctx), key); msg != nil {
+			s.rescued.Add(1)
+			return msg, nil
+		}
 		return nil, err
 	}
 	return v.(*dns.Msg).Copy(), nil
@@ -513,6 +561,9 @@ type Stats struct {
 	Refused          uint64          `json:"refused"`
 	UpstreamFailures uint64          `json:"upstream_failures"`
 	RebindsBlocked   uint64          `json:"rebinds_blocked"`
+	Blocked          uint64          `json:"blocked"`
+	BlockedDomains   int             `json:"blocked_domains"`
+	OldAnswersUsed   uint64          `json:"old_answers_used"`
 	RunningAsRoot    bool            `json:"running_as_root"`
 	Tor              bool            `json:"tor"`
 	Upstreams        []UpstreamStats `json:"upstreams"`
@@ -523,6 +574,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Version: Version, UptimeSeconds: int64(time.Since(s.started).Seconds()),
 		Queries: s.total.Load(), CacheHits: s.hits.Load(), CacheMisses: s.misses.Load(),
 		Refused: s.refused.Load(), UpstreamFailures: s.upstreamFails.Load(),
+		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), OldAnswersUsed: s.rescued.Load(),
 		RebindsBlocked: s.rebinds.Load(), RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor,
 	}
 	if n := st.CacheHits + st.CacheMisses; n > 0 {

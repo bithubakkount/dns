@@ -42,6 +42,7 @@ type Cache struct {
 	lru                      *list.List
 	max                      int
 	maxTTL, minTTL, staleTTL time.Duration
+	keepTTL                  time.Duration // how long past expiry entries are kept
 
 	redis          *redis.Client // nil when no Redis is configured
 	redisTimeout   time.Duration
@@ -55,6 +56,7 @@ func NewCache(c Config) *Cache {
 		maxTTL: c.Cache.MaxTTL.Std(), minTTL: c.Cache.MinTTL.Std(), staleTTL: c.Cache.StaleTTL.Std(),
 		redisTimeout: c.Redis.Timeout.Std(),
 	}
+	cache.keepTTL = max(cache.staleTTL, c.Cache.StaleIfError.Std())
 	if c.Redis.Address != "" {
 		var tlsConfig *tls.Config
 		if c.Redis.TLS {
@@ -132,9 +134,9 @@ func rewriteTTL(msg *dns.Msg, age time.Duration) {
 }
 
 // decode turns an entry into a message, or nil if it is unusable at now.
-func (e cacheEntry) decode(now time.Time) (msg *dns.Msg, stale bool) {
+func (e cacheEntry) decode(now time.Time, grace time.Duration) (msg *dns.Msg, stale bool) {
 	m := new(dns.Msg)
-	if !now.Before(e.StaleAt) || m.Unpack(e.Msg) != nil {
+	if !now.Before(e.ExpiresAt.Add(grace)) || !now.Before(e.StaleAt) || m.Unpack(e.Msg) != nil {
 		return nil, false
 	}
 	if stale = !now.Before(e.ExpiresAt); stale {
@@ -148,6 +150,17 @@ func (e cacheEntry) decode(now time.Time) (msg *dns.Msg, stale bool) {
 // Get returns a private copy of the cached answer and where it came from
 // ("memory" or "redis"), or nil on a miss.
 func (c *Cache) Get(ctx context.Context, k string) (msg *dns.Msg, stale bool, source string) {
+	return c.get(ctx, k, c.staleTTL)
+}
+
+// GetExpired is Get for when no upstream answers: it also returns answers that
+// are too old for normal use.
+func (c *Cache) GetExpired(ctx context.Context, k string) *dns.Msg {
+	m, _, _ := c.get(ctx, k, c.keepTTL)
+	return m
+}
+
+func (c *Cache) get(ctx context.Context, k string, grace time.Duration) (msg *dns.Msg, stale bool, source string) {
 	now := time.Now()
 	c.mu.Lock()
 	el, ok := c.mem[k]
@@ -158,7 +171,7 @@ func (c *Cache) Get(ctx context.Context, k string) (msg *dns.Msg, stale bool, so
 	}
 	c.mu.Unlock()
 	if ok {
-		if m, stale := e.decode(now); m != nil {
+		if m, stale := e.decode(now, grace); m != nil {
 			return m, stale, "memory"
 		}
 	}
@@ -177,7 +190,7 @@ func (c *Cache) Get(ctx context.Context, k string) (msg *dns.Msg, stale bool, so
 	if json.Unmarshal(b, &e) != nil {
 		return nil, false, ""
 	}
-	m, stale := e.decode(now)
+	m, stale := e.decode(now, grace)
 	if m == nil {
 		return nil, false, ""
 	}
@@ -197,7 +210,7 @@ func (c *Cache) Set(k string, msg *dns.Msg) {
 		return
 	}
 	now := time.Now()
-	e := cacheEntry{Msg: raw, StoredAt: now, ExpiresAt: now.Add(ttl), StaleAt: now.Add(ttl + c.staleTTL)}
+	e := cacheEntry{Msg: raw, StoredAt: now, ExpiresAt: now.Add(ttl), StaleAt: now.Add(ttl + c.keepTTL)}
 	c.putMemory(k, e)
 
 	if !c.redisUsable() {
@@ -213,7 +226,7 @@ func (c *Cache) Set(k string, msg *dns.Msg) {
 		defer c.writes.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), c.redisTimeout)
 		defer cancel()
-		c.noteRedis(c.redis.Set(ctx, k, b, ttl+c.staleTTL).Err())
+		c.noteRedis(c.redis.Set(ctx, k, b, ttl+c.keepTTL).Err())
 	}()
 }
 

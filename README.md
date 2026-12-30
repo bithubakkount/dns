@@ -9,7 +9,9 @@ do go out. Made for macOS, and also runs on Linux.
 - Memory cache, with optional Redis to keep it across restarts
 - Serves a just-expired answer immediately while refreshing it
 - DNS over HTTPS (default), DNS over TLS, TCP or UDP, with failover
-- Your own names for machines at home
+- Blocks ads and trackers, if you want it to
+- Keeps answering from memory when your connection or provider fails
+- Your own names for machines at home, and separate servers for a VPN
 - Optional: everything through Tor, chosen with one command
 - `localdns doctor` tells you whether it really works
 
@@ -38,7 +40,7 @@ From the cloned folder:
 sh scripts/install-macos.sh
 ```
 
-It builds localdns, asks whether to use Tor, starts it now and at every boot,
+It builds localdns, asks about Tor and ad blocking, starts it now and at every boot,
 points your current connection at it, and runs `localdns doctor`. It changes
 your DNS settings only once localdns is answering.
 
@@ -98,6 +100,29 @@ records:
 Types: A, AAAA, CNAME and TXT. **Do not use `.local`.** macOS sends those names
 to Bonjour and never asks a DNS server, so `dig` finds them but nothing else
 does. `home.arpa` is reserved for this purpose.
+
+### Blocking ads and trackers
+
+```bash
+sudo localdns block on      # or off; then restart as above
+```
+
+This uses the [StevenBlack list](https://github.com/StevenBlack/hosts), refreshed
+daily. Subdomains are covered, and so are trackers hiding behind an alias. It
+cannot block ads that come from the same address as the content, as on YouTube.
+If a site breaks, add its domain to `blocking.allow`. `blocking.lists` takes other
+lists, and `blocking.block` single domains.
+
+### A VPN or router with its own names
+
+```yaml
+forward:
+  corp.example: [10.0.0.1]
+  lan: [192.168.1.1]
+```
+
+Names that only make sense at home (`.local`, `.lan`, `.internal`, `home.arpa` and
+private reverse lookups) are never sent to a public server.
 
 ### Upstream servers
 
@@ -165,6 +190,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
   another machine needs a password and TLS; the current folder is no longer
   searched for a configuration.
 - New: a macOS installer.
+- New: ad and tracker blocking; `forward` for a VPN or router; old answers are
+  used for up to 24 hours when no server can be reached; private names stay
+  private; Firefox is told to use localdns unless you chose otherwise in it.
 - Redis is optional and off by default, and an outage no longer breaks lookups.
 - New: `localdns doctor`, `/stats`, `--port`, certificate names per DoT server.
 - The default HTTP port is 8053 instead of 8080.

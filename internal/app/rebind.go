@@ -82,6 +82,9 @@ func pointsInside(rr dns.RR) bool {
 // at home and talk to it from the browser. It reports whether it removed any.
 func (s *Server) stripPrivate(name string, msg *dns.Msg) bool {
 	name = normalizeName(name)
+	if s.forwardFor(name) != nil {
+		return false // pointing inside is what a forwarded domain is for
+	}
 	for _, allowed := range s.cfg.Rebind.Allow {
 		if name == allowed || strings.HasSuffix(name, "."+allowed) {
 			return false
