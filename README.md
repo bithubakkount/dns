@@ -1,142 +1,179 @@
+**Donate Bitcoin:** `bc1qe4cqw40y9uyaa666kk2ntga4a4hj32628ttgj5`
+
 # localdns
 
-Production-oriented local DNS caching resolver for macOS/Apple Silicon.
+A small DNS resolver that runs on your own computer. It remembers answers, so
+repeated lookups take well under a millisecond, and it encrypts the lookups that
+do go out. Made for macOS, and also runs on Linux.
 
-## Architecture
+- Memory cache, with optional Redis to keep it across restarts
+- Serves a just-expired answer immediately while refreshing it
+- DNS over HTTPS (default), DNS over TLS, TCP or UDP, with failover
+- Your own names for machines at home
+- Optional: everything through Tor, chosen with one command
+- `localdns doctor` tells you whether it really works
 
-- Go DNS server: UDP + TCP
-- L1 bounded LRU memory cache
-- L2 Redis cache
-- TTL-correct cache responses
-- stale-while-revalidate
-- singleflight request coalescing
-- local A/AAAA/CNAME/TXT records
-- ACLs
-- global + per-client rate limiting
-- UDP/TCP/DoT/DoH upstream transports
-- Prometheus metrics
-- health/readiness endpoint
-- structured logging
-- Homebrew service definition
+## Try it
 
-## Important security default
-
-The resolver binds to `127.0.0.1` and only permits loopback clients. Do not change this to `0.0.0.0` without configuring an appropriate ACL and macOS firewall policy.
-
-## Install
+This needs no root and changes nothing on your system.
 
 ```bash
-brew install go redis
-brew services start redis
-cd ~/Projects/localdns
-go mod tidy
-make build
+brew install go
+git clone https://github.com/bithubakkount/dns localdns && cd localdns
+make try
 ```
 
-Run manually:
+In a second terminal, ask twice. The second answer should report 0 or 1 msec:
 
 ```bash
-sudo ./bin/localdns-darwin-arm64 --config configs/localdns.yaml
+dig @127.0.0.1 -p 5300 example.com
+dig @127.0.0.1 -p 5300 example.com
 ```
 
-Test:
+## Use it for real (macOS)
+
+From the cloned folder:
 
 ```bash
-dig @127.0.0.1 example.com
-curl http://127.0.0.1:8080/live
-curl http://127.0.0.1:8080/ready
-curl http://127.0.0.1:8080/health
-curl http://127.0.0.1:8080/metrics
+sh scripts/install-macos.sh
 ```
 
-## Homebrew
+It builds localdns, asks whether to use Tor, starts it now and at every boot,
+points your current connection at it, and runs `localdns doctor`. It changes
+your DNS settings only once localdns is answering.
 
-The Formula/localdns.rb file is a publishable template. Replace the GitHub repository owner and release SHA256 before using it as a public tap.
+- Update: `git pull && sh scripts/install-macos.sh`
+- Another connection: `sh scripts/setup-dns.sh "Ethernet"`
+- Remove: `sh scripts/uninstall.sh` puts your previous DNS servers back
 
-Homebrew supports formula-defined service blocks and `require_root`; `brew services` uses macOS launchd. See Homebrew's Formula Cookbook.
+There is also a Homebrew formula in this repository. The installer is safer,
+because Homebrew's folders can be changed by any program you run.
 
-## Production hardening roadmap
+**Browsers can skip it.** If "secure DNS" is on in Chrome or "DNS over HTTPS" in
+Firefox, the browser may ask its own server instead. Turn that off to use
+localdns. A VPN may also bring its own DNS.
 
-The resolver core is deliberately conservative. Before exposing it beyond localhost, add and test:
+## Is it working?
 
-- DoH/DoT upstream transports
-- DNSSEC validation
-- per-client rate limiting
-- upstream health scoring/circuit breaking
-- comprehensive protocol fuzzing
-- configuration reload
-- encrypted Redis when Redis is remote
-- signed releases and SBOM
-- CI release automation
+`localdns doctor` tests each step and says what to do about a failure:
 
+1. Can the upstream servers be reached?
+2. Is localdns running?
+3. Does it resolve, and does the second lookup come from the cache?
+4. Is this computer using it?
 
-## Personal-device profile
+While it runs:
 
-This project is intended for personal devices by default. Keep the DNS listener on `127.0.0.1` unless you deliberately want LAN clients. Per-client limiting is still enabled as defense-in-depth.
+| Address | Shows |
+| --- | --- |
+| http://127.0.0.1:8053/stats | hit rate, failures, health of each upstream |
+| http://127.0.0.1:8053/health | overall state, including Redis |
+| http://127.0.0.1:8053/ready | 200 when accepting queries, otherwise 503 |
+| http://127.0.0.1:8053/live | the process is up |
+| http://127.0.0.1:8053/metrics | Prometheus metrics |
 
-### DoH example
+Failing upstreams are logged, on macOS in `/var/log/localdns.log`.
+
+## Configuration
+
+The installer puts it in `/etc/localdns/localdns.yaml`. Every setting is
+optional; [configs/localdns.yaml](configs/localdns.yaml) lists them. After a
+change, check it and restart:
+
+```bash
+localdns --check-config
+sudo launchctl kickstart -k system/io.github.bithubakkount.localdns
+```
+
+### Your own names
+
+```yaml
+records:
+  nas.home.arpa:
+    A: [192.168.1.10]
+  files.home.arpa:
+    CNAME: [nas.home.arpa]
+```
+
+Types: A, AAAA, CNAME and TXT. **Do not use `.local`.** macOS sends those names
+to Bonjour and never asks a DNS server, so `dig` finds them but nothing else
+does. `home.arpa` is reserved for this purpose.
+
+### Upstream servers
 
 ```yaml
 upstreams:
-  transport: doh
   servers:
-    - https://dns.google/dns-query
-    - https://cloudflare-dns.com/dns-query
-  timeout: 2s
-  attempts: 2
+    - https://1.1.1.1/dns-query            # DNS over HTTPS
+    - tls://9.9.9.9#dns.quad9.net          # DNS over TLS, with certificate name
+    - tcp://8.8.8.8
+    - 192.168.1.1                          # uses upstreams.transport
 ```
 
-### DoT example
+They are tried in order. One that fails is tried last for 30 seconds. Servers
+given by name are looked up through `bootstrap` (1.1.1.1 and 8.8.8.8 by default),
+unencrypted; use addresses to avoid that.
+
+### Tor
+
+Tor hides your address from the DNS provider and makes new lookups much slower.
+It is off unless you choose it:
+
+```bash
+brew install tor && brew services start tor
+sudo localdns setup        # asks; or: sudo localdns tor on
+```
+
+Then restart as above. Go back with `sudo localdns tor off`. To try it for one
+run only, use `--tor`. If Tor is down, lookups fail; they never go out directly.
+
+### Redis
+
+Only useful to keep the cache across restarts.
 
 ```yaml
-upstreams:
-  transport: dot
-  servers:
-    - 1.1.1.1:853
-    - 8.8.8.8:853
-  dot_server_name: cloudflare-dns.com
+redis:
+  address: 127.0.0.1:6379
 ```
 
-## DNSSEC
+If Redis goes down, localdns carries on without it. Set a password: whoever can
+write to Redis can redirect any site.
 
-The resolver preserves DNSSEC records returned by upstreams and requests recursive resolution. Full local DNSSEC chain validation is intentionally not enabled in this personal-device release; if DNSSEC validation is a hard requirement, use a validating recursive resolver upstream or add a dedicated validation library before claiming end-to-end local validation.
+## Security
 
+- Only this computer can use it. To serve your network, change both
+  `listen.address` and `acl.allow`, and never expose it to the internet.
+- Root is given up as soon as port 53 is open.
+- Private addresses are removed from public names, which stops web pages from
+  reaching your router that way. If a work domain or something like Plex needs
+  them, add it to `rebind.allow`.
+- DNSSEC signatures are checked by the upstream, not by localdns.
+  `localdns doctor` tests that yours does so.
 
-## Optimized Tor/DoH profile
+[SECURITY.md](SECURITY.md) has the details and how to report a problem.
 
-This personal-device profile sends external DNS queries to the configured DoH endpoints through the Tor SOCKS5 listener at `127.0.0.1:9050`. It does not use Unbound.
+## Development
 
-Before starting localdns on port 53, verify Tor is listening on `127.0.0.1:9050` and keep localdns bound to loopback unless you intentionally want LAN clients.
+`make check` runs formatting, vet and tests; `make race` and `make fuzz` do more.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The DoH HTTP transport is connection-reused, bounded by explicit timeouts, validates HTTP status/content type, limits response size, and uses a SOCKS5 proxy when configured.
+## Changes in 0.4.0
 
-## Lifecycle and graceful shutdown
+- **Tor is now a choice, and off by default.** Without Tor running, every lookup
+  failed. Turn it on with `sudo localdns tor on`.
+- Security: gives up root after starting; blocks DNS rebinding; a Redis on
+  another machine needs a password and TLS; the current folder is no longer
+  searched for a configuration.
+- New: a macOS installer.
+- Redis is optional and off by default, and an outage no longer breaks lookups.
+- New: `localdns doctor`, `/stats`, `--port`, certificate names per DoT server.
+- The default HTTP port is 8053 instead of 8080.
+- Unknown or invalid settings are now errors.
+- Fixed: no failover when an upstream answered with an error; oversized UDP
+  replies; lost DNSSEC flags; mixed-up answers for uncommon record types; local
+  CNAMEs and names with capitals; the local rate limit; too long caching of "does
+  not exist"; upstream names looked up through localdns itself.
 
-The daemon handles SIGINT and SIGTERM through its main context. On shutdown it:
+## License
 
-1. marks `/ready` as unavailable so new health-based traffic can drain;
-2. gracefully shuts down UDP, TCP, and HTTP listeners;
-3. waits for active handlers up to `shutdown_timeout`;
-4. closes the Redis client;
-5. logs a final stopped event.
-
-`/live` is a liveness endpoint, `/ready` reports whether the server is accepting work, and `/health` reports Redis health without treating Redis degradation as a DNS outage.
-
-The default shutdown timeout is 10 seconds and can be changed with `shutdown_timeout` in the YAML configuration.
-
-
-## 0.3.2
-
-- Corrected upstream failure Prometheus accounting.
-- Optimized cache TTL rewriting and cache-key reuse.
-- Added singleflight protection to stale-cache background refreshes.
-- Hardened bounded L1 cache initialization.
-
-## 0.3.4
-
-- Upstream failover now uses a per-upstream timeout, so a hanging server no longer blocks fallback.
-- TCP upstream transport and truncated-response retry now really use TCP.
-- Empty `acl.allow` now defaults to loopback only instead of allowing everyone.
-- An invalid `socks5_proxy` now fails closed instead of connecting directly.
-
-Startup now binds UDP DNS, TCP DNS, and the HTTP health/metrics listener before advertising readiness. If any listener fails to bind, previously opened listeners are closed and the process exits without reporting a successful start. DNS listeners use miekg/dns socket activation via `ActivateAndServe`, preserving graceful shutdown behavior.
+[MIT](LICENSE)

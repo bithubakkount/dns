@@ -3,8 +3,13 @@ package app
 import (
 	"container/list"
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -23,116 +28,169 @@ type memItem struct {
 	val cacheEntry
 }
 
+// redisCooldown is how long Redis is skipped after it fails, so that an outage
+// costs one short timeout instead of one per lookup.
+const redisCooldown = 10 * time.Second
+
+// staleAnswerTTL is the TTL put on stale answers. It is short so that clients
+// come back for the refreshed record.
+const staleAnswerTTL = 5
+
 type Cache struct {
 	mu                       sync.Mutex
 	mem                      map[string]*list.Element
 	lru                      *list.List
 	max                      int
 	maxTTL, minTTL, staleTTL time.Duration
-	redis                    *redis.Client
+
+	redis          *redis.Client // nil when no Redis is configured
+	redisTimeout   time.Duration
+	redisDownUntil atomic.Int64
+	writes         sync.WaitGroup
 }
 
 func NewCache(c Config) *Cache {
-	r := redis.NewClient(&redis.Options{
-		Addr:         c.Redis.Address,
-		Password:     c.Redis.Password,
-		DB:           c.Redis.DB,
-		Protocol:     2,
-		DialTimeout:  c.Redis.Timeout.Std(),
-		ReadTimeout:  c.Redis.Timeout.Std(),
-		WriteTimeout: c.Redis.Timeout.Std(),
-		PoolSize:     16,
-		MinIdleConns: 2,
-	})
-	maxEntries := c.Cache.MaxEntries
-	if maxEntries < 1 {
-		maxEntries = 1
+	cache := &Cache{
+		mem: make(map[string]*list.Element), lru: list.New(), max: max(1, c.Cache.MaxEntries),
+		maxTTL: c.Cache.MaxTTL.Std(), minTTL: c.Cache.MinTTL.Std(), staleTTL: c.Cache.StaleTTL.Std(),
+		redisTimeout: c.Redis.Timeout.Std(),
 	}
-	return &Cache{
-		mem: make(map[string]*list.Element, maxEntries), lru: list.New(), max: maxEntries,
-		maxTTL: c.Cache.MaxTTL.Std(), minTTL: c.Cache.MinTTL.Std(), staleTTL: c.Cache.StaleTTL.Std(), redis: r,
+	if c.Redis.Address != "" {
+		var tlsConfig *tls.Config
+		if c.Redis.TLS {
+			host, _, _ := net.SplitHostPort(c.Redis.Address)
+			tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}
+		}
+		cache.redis = redis.NewClient(&redis.Options{
+			TLSConfig:             tlsConfig,
+			Addr:                  c.Redis.Address,
+			Password:              c.Redis.Password,
+			DB:                    c.Redis.DB,
+			Protocol:              2,
+			DialTimeout:           cache.redisTimeout,
+			ReadTimeout:           cache.redisTimeout,
+			WriteTimeout:          cache.redisTimeout,
+			ContextTimeoutEnabled: true,
+			MaxRetries:            -1, // a cache miss is cheaper than a retry
+			DialerRetries:         1,
+			PoolSize:              16,
+		})
+	}
+	return cache
+}
+
+func (c *Cache) Close() error {
+	c.writes.Wait()
+	if c.redis == nil {
+		return nil
+	}
+	return c.redis.Close()
+}
+
+// RedisEnabled reports whether a Redis address is configured.
+func (c *Cache) RedisEnabled() bool { return c.redis != nil }
+
+func (c *Cache) Ping(ctx context.Context) error {
+	if c.redis == nil {
+		return nil
+	}
+	return c.redis.Ping(ctx).Err()
+}
+
+func (c *Cache) redisUsable() bool {
+	return c.redis != nil && time.Now().UnixNano() >= c.redisDownUntil.Load()
+}
+
+func (c *Cache) noteRedis(err error) {
+	if err != nil && !errors.Is(err, redis.Nil) {
+		c.redisDownUntil.Store(time.Now().Add(redisCooldown).UnixNano())
 	}
 }
 
-func (c *Cache) Close() error                   { return c.redis.Close() }
-func (c *Cache) Ping(ctx context.Context) error { return c.redis.Ping(ctx).Err() }
+// cacheKey uses numeric types: names are only known for some types, and all
+// unknown ones would otherwise share a key. The DNSSEC flags are included
+// because they change what the upstream returns.
+func cacheKey(q dns.Question, do, cd bool) string {
+	return fmt.Sprintf("localdns:v2:%s:%d:%d:%t:%t", normalizeName(q.Name), q.Qtype, q.Qclass, do, cd)
+}
 
-func (c *Cache) key(q *dns.Question) string {
-	return "localdns:v1:" + normalizeName(q.Name) + ":" + dns.TypeToString[q.Qtype] + ":" + dns.ClassToString[q.Qclass]
+// eachTTL calls f for every record whose TTL field is a TTL. In an OPT record
+// it holds EDNS flags instead.
+func eachTTL(msg *dns.Msg, f func(*dns.RR_Header)) {
+	for _, rrs := range [][]dns.RR{msg.Answer, msg.Ns, msg.Extra} {
+		for _, rr := range rrs {
+			if rr != nil && rr.Header().Rrtype != dns.TypeOPT {
+				f(rr.Header())
+			}
+		}
+	}
 }
 
 func rewriteTTL(msg *dns.Msg, age time.Duration) {
-	if age <= 0 {
-		return
-	}
-	secs := uint32(age / time.Second)
-	if secs == 0 {
-		return
-	}
-	rewrite := func(rrs []dns.RR) {
-		for _, rr := range rrs {
-			if rr == nil {
-				continue
-			}
-			h := rr.Header()
-			if h.Ttl > secs {
-				h.Ttl -= secs
-			} else {
-				h.Ttl = 0
-			}
-		}
-	}
-	rewrite(msg.Answer)
-	rewrite(msg.Ns)
-	rewrite(msg.Extra)
+	secs := uint32(max(0, age) / time.Second)
+	eachTTL(msg, func(h *dns.RR_Header) { h.Ttl -= min(h.Ttl, secs) })
 }
 
-func (c *Cache) Get(ctx context.Context, q *dns.Question) (*dns.Msg, bool, bool) {
-	k, now := c.key(q), time.Now()
-
-	c.mu.Lock()
-	if el, ok := c.mem[k]; ok {
-		e := el.Value.(memItem).val
-		c.lru.MoveToFront(el)
-		c.mu.Unlock()
-		if now.Before(e.StaleAt) {
-			m := new(dns.Msg)
-			if m.Unpack(e.Msg) == nil {
-				rewriteTTL(m, now.Sub(e.StoredAt))
-				return m, true, !now.Before(e.ExpiresAt)
-			}
-		}
-	} else {
-		c.mu.Unlock()
-	}
-
-	b, err := c.redis.Get(ctx, k).Bytes()
-	if err != nil {
-		return nil, false, false
-	}
-	var e cacheEntry
-	if json.Unmarshal(b, &e) != nil || !now.Before(e.StaleAt) {
-		return nil, false, false
-	}
-
+// decode turns an entry into a message, or nil if it is unusable at now.
+func (e cacheEntry) decode(now time.Time) (msg *dns.Msg, stale bool) {
 	m := new(dns.Msg)
-	if m.Unpack(e.Msg) != nil {
-		return nil, false, false
+	if !now.Before(e.StaleAt) || m.Unpack(e.Msg) != nil {
+		return nil, false
 	}
-	rewriteTTL(m, now.Sub(e.StoredAt))
-
-	c.putMemory(k, e)
-	return m, true, !now.Before(e.ExpiresAt)
+	if stale = !now.Before(e.ExpiresAt); stale {
+		eachTTL(m, func(h *dns.RR_Header) { h.Ttl = staleAnswerTTL })
+	} else {
+		rewriteTTL(m, now.Sub(e.StoredAt))
+	}
+	return m, stale
 }
 
-func (c *Cache) Set(ctx context.Context, q *dns.Question, msg *dns.Msg) {
-	ttl := minTTL(msg)
-	if ttl < c.minTTL {
-		ttl = c.minTTL
+// Get returns a private copy of the cached answer and where it came from
+// ("memory" or "redis"), or nil on a miss.
+func (c *Cache) Get(ctx context.Context, k string) (msg *dns.Msg, stale bool, source string) {
+	now := time.Now()
+	c.mu.Lock()
+	el, ok := c.mem[k]
+	var e cacheEntry
+	if ok {
+		e = el.Value.(memItem).val
+		c.lru.MoveToFront(el)
 	}
-	if ttl > c.maxTTL {
-		ttl = c.maxTTL
+	c.mu.Unlock()
+	if ok {
+		if m, stale := e.decode(now); m != nil {
+			return m, stale, "memory"
+		}
 	}
+
+	if !c.redisUsable() {
+		return nil, false, ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.redisTimeout)
+	defer cancel()
+	b, err := c.redis.Get(ctx, k).Bytes()
+	c.noteRedis(err)
+	if err != nil {
+		return nil, false, ""
+	}
+	e = cacheEntry{}
+	if json.Unmarshal(b, &e) != nil {
+		return nil, false, ""
+	}
+	m, stale := e.decode(now)
+	if m == nil {
+		return nil, false, ""
+	}
+	c.putMemory(k, e)
+	return m, stale, "redis"
+}
+
+func (c *Cache) Set(k string, msg *dns.Msg) {
+	ttl, ok := cacheTTL(msg)
+	if !ok {
+		return
+	}
+	ttl = min(max(ttl, c.minTTL), c.maxTTL)
 
 	raw, err := msg.Pack()
 	if err != nil {
@@ -140,17 +198,23 @@ func (c *Cache) Set(ctx context.Context, q *dns.Question, msg *dns.Msg) {
 	}
 	now := time.Now()
 	e := cacheEntry{Msg: raw, StoredAt: now, ExpiresAt: now.Add(ttl), StaleAt: now.Add(ttl + c.staleTTL)}
+	c.putMemory(k, e)
+
+	if !c.redisUsable() {
+		return
+	}
 	b, err := json.Marshal(e)
 	if err != nil {
 		return
 	}
-
-	k := c.key(q)
-	cacheTTL := ttl + c.staleTTL
-	if cacheTTL > 0 {
-		_ = c.redis.Set(ctx, k, b, cacheTTL).Err()
-	}
-	c.putMemory(k, e)
+	// The client is waiting for its answer, not for Redis.
+	c.writes.Add(1)
+	go func() {
+		defer c.writes.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), c.redisTimeout)
+		defer cancel()
+		c.noteRedis(c.redis.Set(ctx, k, b, ttl+c.staleTTL).Err())
+	}()
 }
 
 func (c *Cache) putMemory(k string, e cacheEntry) {
@@ -173,48 +237,30 @@ func (c *Cache) putMemory(k string, e cacheEntry) {
 	}
 }
 
-func (c *Cache) Flush(ctx context.Context) error {
-	c.mu.Lock()
-	c.mem = make(map[string]*list.Element, c.max)
-	c.lru.Init()
-	c.mu.Unlock()
-	var keys []string
-	iter := c.redis.Scan(ctx, 0, "localdns:v1:*", 0).Iterator()
-	for iter.Next(ctx) {
-		keys = append(keys, iter.Val())
+// cacheTTL returns how long msg may be cached, and false if it must not be.
+// Negative answers follow RFC 2308: the SOA decides, and without one there is
+// nothing to say how long the answer holds.
+func cacheTTL(m *dns.Msg) (time.Duration, bool) {
+	if m.Truncated || (m.Rcode != dns.RcodeSuccess && m.Rcode != dns.RcodeNameError) {
+		return 0, false
 	}
-	if err := iter.Err(); err != nil {
-		return err
-	}
-	if len(keys) > 0 {
-		return c.redis.Del(ctx, keys...).Err()
-	}
-	return nil
-}
-
-func minTTL(m *dns.Msg) time.Duration {
-	var min uint32
-	found := false
-	check := func(rrs []dns.RR) {
-		for _, rr := range rrs {
-			if rr == nil {
-				continue
-			}
-			h := rr.Header()
-			if h.Rrtype == dns.TypeOPT {
-				continue
-			}
-			if !found || h.Ttl < min {
-				min = h.Ttl
-				found = true
-			}
+	var lowest uint32
+	found, soa := false, false
+	note := func(ttl uint32) {
+		if !found || ttl < lowest {
+			lowest, found = ttl, true
 		}
 	}
-	check(m.Answer)
-	check(m.Ns)
-	check(m.Extra)
-	if !found {
-		return 30 * time.Second
+	eachTTL(m, func(h *dns.RR_Header) { note(h.Ttl) })
+	for _, rr := range m.Ns {
+		if s, ok := rr.(*dns.SOA); ok {
+			note(s.Minttl)
+			soa = true
+		}
 	}
-	return time.Duration(min) * time.Second
+	negative := m.Rcode == dns.RcodeNameError || len(m.Answer) == 0
+	if !found || negative && !soa {
+		return 0, false
+	}
+	return time.Duration(lowest) * time.Second, true
 }

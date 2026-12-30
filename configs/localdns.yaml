@@ -1,33 +1,42 @@
+# localdns configuration. Everything here is optional.
+# Check it with:  localdns --check-config
+
+# Send every lookup through Tor? Change it with: sudo localdns setup
+tor: false
+
+# Root is only used to open port 53. After that localdns becomes this user.
+user: nobody
+
 listen:
-  address: 127.0.0.1
+  address: 127.0.0.1   # this computer only
   port: 53
 
+# Health, metrics and /stats.
 http:
   address: 127.0.0.1
-  port: 8080
+  port: 8053
 
-redis:
-  address: 127.0.0.1:6379
-  password: ""
-  db: 0
-  timeout: 500ms
+upstreams:
+  transport: doh       # doh, dot, tcp or udp
+  # Addresses instead of names, so that nothing has to be looked up first.
+  servers:
+    - https://1.1.1.1/dns-query
+    - https://8.8.8.8/dns-query
+  timeout: 2s          # per server, then the next one is tried
+  attempts: 2
 
 cache:
   max_entries: 20000
   min_ttl: 1s
   max_ttl: 24h
-  stale_ttl: 30s
+  stale_ttl: 30s       # serve an expired answer this long while refreshing it
 
-upstreams:
-  servers:
-    - https://cloudflare-dns.com/dns-query
-    - https://dns.google/dns-query
-  timeout: 3s
-  attempts: 2
-  transport: doh
-  doh_server_name: dns.google
-  dot_server_name: dns.google
-  socks5_proxy: 127.0.0.1:9050
+# Optional: keeps the cache across restarts.
+# Whoever can write to Redis can redirect any site, so set a password. A server
+# on another machine is only accepted with a password and tls: true.
+# redis:
+#   address: 127.0.0.1:6379
+#   password: "..."
 
 acl:
   allow:
@@ -35,24 +44,25 @@ acl:
     - ::1/128
 
 rate_limit:
-  requests_per_second: 200
-  burst: 400
-  per_client_requests_per_second: 50
-  per_client_burst: 100
-
-shutdown_timeout: 10s
+  requests_per_second: 2000
+  burst: 4000
+  per_client_requests_per_second: 1000
+  per_client_burst: 2000
 
 logging:
-  level: info
+  level: info          # debug also logs failed lookups, by name
   format: json
 
-records:
-  router.local:
-    A:
-      - 192.168.1.1
-  nas.local:
-    A:
-      - 192.168.1.10
-  dev.local:
-    A:
-      - 127.0.0.1
+# Private addresses are removed from public names, so that a web page cannot use
+# its own name to reach your router (DNS rebinding). List domains you trust to
+# point inside your network, such as a work domain or plex.direct.
+# rebind:
+#   allow: [plex.direct]
+
+# Your own names. Do not use .local: macOS and many Linux systems send those
+# to Bonjour/mDNS and never ask a DNS server.
+# records:
+#   router.home.arpa:
+#     A: [192.168.1.1]
+#   nas.home.arpa:
+#     A: [192.168.1.10]

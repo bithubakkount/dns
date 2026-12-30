@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -11,38 +12,114 @@ import (
 	"github.com/bithubakkount/dns/internal/app"
 )
 
+const usage = `localdns: a local caching DNS resolver
+
+Usage:
+  localdns [flags]          run the resolver
+  localdns doctor [flags]   test every step and say what is wrong
+  localdns setup [flags]    choose between direct lookups and Tor
+  localdns tor on|off       make that choice without questions
+
+Flags:
+`
+
 func main() {
-	configPath := flag.String("config", "configs/localdns.yaml", "configuration file")
-	checkConfig := flag.Bool("check-config", false, "validate configuration and exit")
-	version := flag.Bool("version", false, "print version and exit")
-	flag.Parse()
+	args, command := os.Args[1:], "run"
+	if len(args) > 0 {
+		switch args[0] {
+		case "run", "doctor", "setup", "tor":
+			command, args = args[0], args[1:]
+		}
+	}
+	torChoice := ""
+	if command == "tor" {
+		if len(args) == 0 || args[0] != "on" && args[0] != "off" {
+			exit(2, "usage: localdns tor on|off [--config file]")
+		}
+		torChoice, args = args[0], args[1:]
+	}
+
+	fs := flag.NewFlagSet("localdns", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprint(fs.Output(), usage)
+		fs.PrintDefaults()
+	}
+	configPath := fs.String("config", "", "configuration file (default: the first standard location that exists, else built-in defaults)")
+	port := fs.Int("port", 0, "DNS port, for this run only")
+	tor := fs.Bool("tor", false, "send lookups through Tor, for this run only (--tor=false turns it off)")
+	checkConfig := fs.Bool("check-config", false, "validate configuration and exit")
+	version := fs.Bool("version", false, "print version and exit")
+	_ = fs.Parse(args)
 
 	if *version {
 		fmt.Println(app.Version)
 		return
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "unexpected argument %q\n\n", fs.Arg(0))
+		fs.Usage()
+		os.Exit(2)
+	}
+	path := *configPath
+	if path == "" {
+		path = app.FindConfig()
+	}
 
-	cfg, err := app.LoadConfig(*configPath)
+	if command == "setup" || command == "tor" {
+		if path == "" {
+			path = app.DefaultConfigPaths[0]
+		}
+		var err error
+		if command == "setup" {
+			err = app.Setup(os.Stdin, os.Stdout, path)
+		} else {
+			err = app.ChooseTor(os.Stdout, path, torChoice == "on")
+		}
+		if errors.Is(err, os.ErrPermission) {
+			exit(1, "%v (try again with sudo)", err)
+		} else if err != nil {
+			exit(1, "%v", err)
+		}
+		fmt.Println("Restart localdns to apply it. On macOS: sudo launchctl kickstart -k system/io.github.bithubakkount.localdns")
+		return
+	}
+
+	var overrides []func(*app.Config)
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "port":
+			overrides = append(overrides, func(c *app.Config) { c.Listen.Port = *port })
+		case "tor":
+			overrides = append(overrides, func(c *app.Config) { c.Tor = *tor })
+		}
+	})
+	cfg, err := app.LoadConfig(path, overrides...)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		os.Exit(1)
+		exit(1, "config: %v", err)
 	}
 	if *checkConfig {
 		fmt.Println("configuration OK")
 		return
 	}
+	if command == "doctor" {
+		if !app.Doctor(os.Stdout, cfg, path) {
+			os.Exit(1)
+		}
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-
 	srv, err := app.NewServer(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "startup: %v\n", err)
-		os.Exit(1)
+		exit(1, "startup: %v", err)
 	}
-
 	if err := srv.Start(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "server: %v\n", err)
-		os.Exit(1)
+		exit(1, "server: %v", err)
 	}
+}
+
+func exit(code int, format string, a ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", a...)
+	os.Exit(code)
 }

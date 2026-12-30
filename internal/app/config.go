@@ -1,13 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/miekg/dns"
 	"gopkg.in/yaml.v3"
 )
 
@@ -24,6 +27,14 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 func (d Duration) Std() time.Duration { return time.Duration(d) }
 
 type Config struct {
+	// Tor sends every lookup through Tor. It fills in upstreams.socks5_proxy.
+	Tor bool `yaml:"tor"`
+	// User is who localdns becomes after opening its ports as root.
+	User   string `yaml:"user"`
+	Rebind struct {
+		// Allow lists domains that may resolve to private addresses.
+		Allow []string `yaml:"allow"`
+	} `yaml:"rebind"`
 	Listen struct {
 		Address string `yaml:"address"`
 		Port    int    `yaml:"port"`
@@ -35,6 +46,7 @@ type Config struct {
 	Redis struct {
 		Address  string   `yaml:"address"`
 		Password string   `yaml:"password"`
+		TLS      bool     `yaml:"tls"`
 		DB       int      `yaml:"db"`
 		Timeout  Duration `yaml:"timeout"`
 	} `yaml:"redis"`
@@ -45,13 +57,19 @@ type Config struct {
 		StaleTTL   Duration `yaml:"stale_ttl"`
 	} `yaml:"cache"`
 	Upstreams struct {
-		Servers       []string `yaml:"servers"`
-		Timeout       Duration `yaml:"timeout"`
-		Attempts      int      `yaml:"attempts"`
-		Transport     string   `yaml:"transport"`
-		DoHServerName string   `yaml:"doh_server_name"`
-		DoTServerName string   `yaml:"dot_server_name"`
-		SOCKS5Proxy   string   `yaml:"socks5_proxy"`
+		Servers   []string `yaml:"servers"`
+		Timeout   Duration `yaml:"timeout"`
+		Attempts  int      `yaml:"attempts"`
+		Transport string   `yaml:"transport"`
+		// Bootstrap servers resolve upstream host names. The system resolver
+		// cannot be used for that: once the machine points at localdns, it
+		// would be asking itself.
+		Bootstrap []string `yaml:"bootstrap"`
+		// DoHServerName has never had any effect. It is still accepted so that
+		// existing files keep loading.
+		DoHServerName string `yaml:"doh_server_name"`
+		DoTServerName string `yaml:"dot_server_name"`
+		SOCKS5Proxy   string `yaml:"socks5_proxy"`
 	} `yaml:"upstreams"`
 	ACL struct {
 		Allow []string `yaml:"allow"`
@@ -70,107 +88,269 @@ type Config struct {
 	Records map[string]map[string][]string `yaml:"records"`
 }
 
-func LoadConfig(path string) (Config, error) {
-	var c Config
+// DefaultConfigPaths are searched, in order, when no --config is given. The
+// current directory is left out on purpose: localdns is started as root, and
+// should not take orders from whatever folder it is started in.
+var DefaultConfigPaths = []string{
+	"/etc/localdns/localdns.yaml",
+	"/opt/homebrew/etc/localdns/localdns.yaml",
+	"/usr/local/etc/localdns/localdns.yaml",
+}
+
+// FindConfig returns the first default config file that exists, or "" when
+// there is none and the built-in defaults apply.
+func FindConfig() string {
+	for _, p := range DefaultConfigPaths {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+// LoadConfig reads and validates a config file. An empty path yields the
+// built-in defaults: loopback only, encrypted (DoH) upstreams, memory cache.
+// Overrides, such as command-line flags, apply before validation.
+func LoadConfig(path string, overrides ...func(*Config)) (Config, error) {
+	if path == "" {
+		return parseConfig([]byte("upstreams: {transport: doh}"), overrides...)
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return c, err
+		return Config{}, err
 	}
-	if err := yaml.Unmarshal(b, &c); err != nil {
-		return c, err
-	}
+	return parseConfig(b, overrides...)
+}
 
-	if c.Listen.Address == "" {
-		c.Listen.Address = "127.0.0.1"
+func parseConfig(b []byte, overrides ...func(*Config)) (Config, error) {
+	var c Config
+	// Reject unknown keys, so that a typo is an error and not a setting that
+	// silently does nothing.
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
+		return c, err
 	}
-	if c.Listen.Port == 0 {
-		c.Listen.Port = 53
+	for _, o := range overrides {
+		o(&c)
 	}
-	if c.HTTP.Address == "" {
-		c.HTTP.Address = "127.0.0.1"
+	c.applyDefaults()
+	return c, c.validate()
+}
+
+func setDefault[T comparable](v *T, def T) {
+	var zero T
+	if *v == zero {
+		*v = def
 	}
-	if c.HTTP.Port == 0 {
-		c.HTTP.Port = 8080
+}
+
+func (c *Config) applyDefaults() {
+	setDefault(&c.User, "nobody")
+	setDefault(&c.Listen.Address, "127.0.0.1")
+	setDefault(&c.Listen.Port, 53)
+	setDefault(&c.HTTP.Address, "127.0.0.1")
+	setDefault(&c.HTTP.Port, 8053)
+	setDefault(&c.Redis.Timeout, Duration(100*time.Millisecond))
+	setDefault(&c.Cache.MaxEntries, 20000)
+	setDefault(&c.Cache.MaxTTL, Duration(24*time.Hour))
+	setDefault(&c.Cache.MinTTL, Duration(time.Second))
+	setDefault(&c.Cache.StaleTTL, Duration(30*time.Second))
+
+	u := &c.Upstreams
+	setDefault(&u.Timeout, Duration(2*time.Second))
+	setDefault(&u.Attempts, 2)
+	u.Transport = strings.ToLower(strings.TrimSpace(u.Transport))
+	setDefault(&u.Transport, "udp")
+	if len(u.Servers) == 0 {
+		switch u.Transport {
+		case "doh":
+			u.Servers = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"}
+		default:
+			u.Servers = []string{"1.1.1.1", "8.8.8.8"}
+		}
 	}
-	if c.Redis.Address == "" {
-		c.Redis.Address = "127.0.0.1:6379"
+	if len(u.Bootstrap) == 0 {
+		u.Bootstrap = []string{"1.1.1.1:53", "8.8.8.8:53"}
 	}
-	if c.Redis.Timeout == 0 {
-		c.Redis.Timeout = Duration(500 * time.Millisecond)
+	if c.Tor {
+		setDefault(&u.SOCKS5Proxy, DefaultTorProxy)
+		// A new Tor connection takes seconds, so the usual timeout is too short.
+		u.Timeout = max(u.Timeout, Duration(5*time.Second))
 	}
-	if c.Cache.MaxEntries == 0 {
-		c.Cache.MaxEntries = 20000
-	}
-	if c.Cache.MaxTTL == 0 {
-		c.Cache.MaxTTL = Duration(24 * time.Hour)
-	}
-	if c.Cache.MinTTL == 0 {
-		c.Cache.MinTTL = Duration(time.Second)
-	}
-	if c.Cache.StaleTTL == 0 {
-		c.Cache.StaleTTL = Duration(30 * time.Second)
-	}
-	if c.Upstreams.Timeout == 0 {
-		c.Upstreams.Timeout = Duration(2 * time.Second)
-	}
-	if c.Upstreams.Attempts < 1 {
-		c.Upstreams.Attempts = 2
-	}
-	if c.Upstreams.Transport == "" {
-		c.Upstreams.Transport = "udp"
-	}
-	if c.Upstreams.Transport != "udp" && c.Upstreams.Transport != "tcp" && c.Upstreams.Transport != "dot" && c.Upstreams.Transport != "doh" {
-		return c, fmt.Errorf("unsupported upstream transport %q", c.Upstreams.Transport)
-	}
-	if len(c.Upstreams.Servers) == 0 {
-		c.Upstreams.Servers = []string{"1.1.1.1:53", "8.8.8.8:53"}
-	}
+	u.SOCKS5Proxy = strings.TrimPrefix(strings.TrimPrefix(u.SOCKS5Proxy, "socks5h://"), "socks5://")
+
 	// Fail closed: an empty ACL must not turn the resolver into an open one
 	// if the listen address is later changed away from loopback.
 	if len(c.ACL.Allow) == 0 {
 		c.ACL.Allow = []string{"127.0.0.0/8", "::1/128"}
 	}
-	if c.RateLimit.RequestsPerSecond == 0 {
-		c.RateLimit.RequestsPerSecond = 200
+	// Every program on this machine shares one client address, so the
+	// per-client limit has to fit a whole computer opening a browser session.
+	setDefault(&c.RateLimit.RequestsPerSecond, 2000)
+	setDefault(&c.RateLimit.Burst, 4000)
+	setDefault(&c.RateLimit.PerClientRequestsPerSecond, 1000)
+	setDefault(&c.RateLimit.PerClientBurst, 2000)
+	setDefault(&c.ShutdownTimeout, Duration(10*time.Second))
+	setDefault(&c.Logging.Level, "info")
+	setDefault(&c.Logging.Format, "json")
+}
+
+func (c *Config) validate() error {
+	for _, l := range []struct {
+		name, addr string
+		port       int
+	}{{"listen", c.Listen.Address, c.Listen.Port}, {"http", c.HTTP.Address, c.HTTP.Port}} {
+		if net.ParseIP(l.addr) == nil && l.addr != "localhost" {
+			return fmt.Errorf("%s.address must be an IP address, got %q", l.name, l.addr)
+		}
+		if l.port < 1 || l.port > 65535 {
+			return fmt.Errorf("%s.port must be between 1 and 65535, got %d", l.name, l.port)
+		}
 	}
-	if c.RateLimit.Burst == 0 {
-		c.RateLimit.Burst = 400
+	for name, n := range map[string]int{
+		"cache.max_entries":                         c.Cache.MaxEntries,
+		"upstreams.attempts":                        c.Upstreams.Attempts,
+		"rate_limit.requests_per_second":            c.RateLimit.RequestsPerSecond,
+		"rate_limit.burst":                          c.RateLimit.Burst,
+		"rate_limit.per_client_requests_per_second": c.RateLimit.PerClientRequestsPerSecond,
+		"rate_limit.per_client_burst":               c.RateLimit.PerClientBurst,
+	} {
+		if n < 0 {
+			return fmt.Errorf("%s must not be negative", name)
+		}
 	}
-	if c.RateLimit.PerClientRequestsPerSecond == 0 {
-		c.RateLimit.PerClientRequestsPerSecond = 50
+	for name, d := range map[string]Duration{
+		"cache.min_ttl": c.Cache.MinTTL, "cache.max_ttl": c.Cache.MaxTTL, "cache.stale_ttl": c.Cache.StaleTTL,
+		"redis.timeout": c.Redis.Timeout, "upstreams.timeout": c.Upstreams.Timeout, "shutdown_timeout": c.ShutdownTimeout,
+	} {
+		if d < 0 {
+			return fmt.Errorf("%s must not be negative", name)
+		}
 	}
-	if c.RateLimit.PerClientBurst == 0 {
-		c.RateLimit.PerClientBurst = 100
-	}
-	if c.ShutdownTimeout == 0 {
-		c.ShutdownTimeout = Duration(10 * time.Second)
-	}
-	if c.Logging.Level == "" {
-		c.Logging.Level = "info"
-	}
-	if c.Logging.Format == "" {
-		c.Logging.Format = "json"
+	if c.Cache.MinTTL > c.Cache.MaxTTL {
+		return errors.New("cache.min_ttl must not be larger than cache.max_ttl")
 	}
 
-	if net.ParseIP(c.Listen.Address) == nil && c.Listen.Address != "localhost" {
-		return c, errors.New("listen.address must be an IP address")
+	if c.Redis.Address != "" {
+		host, _, err := net.SplitHostPort(c.Redis.Address)
+		if err != nil {
+			return fmt.Errorf("redis.address %q must be host:port", c.Redis.Address)
+		}
+		// Whoever can write to Redis can redirect any site.
+		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) &&
+			(!c.Redis.TLS || c.Redis.Password == "") {
+			return errors.New("redis: a server on another machine needs both tls: true and a password")
+		}
 	}
-	if c.Listen.Port < 1 || c.Listen.Port > 65535 {
-		return c, errors.New("invalid DNS port")
+	for i, d := range c.Rebind.Allow {
+		name := normalizeName(strings.TrimPrefix(d, "*."))
+		if _, ok := dns.IsDomainName(name); !ok || name == "" {
+			return fmt.Errorf("rebind.allow: invalid domain %q", d)
+		}
+		c.Rebind.Allow[i] = name
 	}
-	if c.HTTP.Port < 1 || c.HTTP.Port > 65535 {
-		return c, errors.New("invalid HTTP port")
+
+	switch c.Upstreams.Transport {
+	case "udp", "tcp", "dot", "doh":
+	default:
+		return fmt.Errorf("unsupported upstreams.transport %q (use udp, tcp, dot or doh)", c.Upstreams.Transport)
 	}
-	if len(c.Upstreams.Servers) == 0 {
-		return c, errors.New("at least one upstream is required")
+	ups, err := parseUpstreams(*c)
+	if err != nil {
+		return err
+	}
+	for _, u := range ups {
+		if c.isSelf(u.addr) {
+			return fmt.Errorf("upstream %q is localdns itself, which would loop", u.label)
+		}
+	}
+	for i, b := range c.Upstreams.Bootstrap {
+		addr := withPort(b, "53")
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || net.ParseIP(host) == nil {
+			return fmt.Errorf("upstreams.bootstrap %q must be an IP address", b)
+		}
+		if c.isSelf(addr) {
+			return fmt.Errorf("upstreams.bootstrap %q is localdns itself, which would loop", b)
+		}
+		c.Upstreams.Bootstrap[i] = addr
+	}
+	if p := c.Upstreams.SOCKS5Proxy; p != "" {
+		host, port, err := net.SplitHostPort(p)
+		if err != nil || host == "" || port == "" {
+			return fmt.Errorf("upstreams.socks5_proxy %q must be host:port", p)
+		}
+		// Only DoH goes through the proxy. Refuse anything else, because it
+		// would reach the upstream directly while looking proxied.
+		for _, u := range ups {
+			if u.transport != "doh" {
+				return fmt.Errorf("upstreams.socks5_proxy only works with DoH; %q would bypass the proxy", u.label)
+			}
+		}
 	}
 
 	for _, cidr := range c.ACL.Allow {
 		if _, _, err := net.ParseCIDR(cidr); err != nil {
-			return c, fmt.Errorf("invalid ACL %q: %w", cidr, err)
+			return fmt.Errorf("invalid ACL %q: %w", cidr, err)
 		}
 	}
-	return c, nil
+	return c.normalizeRecords()
+}
+
+// isSelf reports whether addr is this resolver's own DNS listener.
+func (c *Config) isSelf(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port != fmt.Sprint(c.Listen.Port) {
+		return false
+	}
+	if host == "localhost" || host == c.Listen.Address {
+		return true
+	}
+	ip, listen := net.ParseIP(host), net.ParseIP(c.Listen.Address)
+	return ip != nil && listen != nil && (ip.Equal(listen) || listen.IsUnspecified() && ip.IsLoopback())
+}
+
+// normalizeRecords makes names and types case-insensitive and rejects values
+// that could never be served.
+func (c *Config) normalizeRecords() error {
+	out := make(map[string]map[string][]string, len(c.Records))
+	for rawName, types := range c.Records {
+		name := normalizeName(rawName)
+		if _, ok := dns.IsDomainName(name); !ok || name == "" {
+			return fmt.Errorf("records: invalid name %q", rawName)
+		}
+		if out[name] != nil {
+			return fmt.Errorf("records: %q is defined twice", name)
+		}
+		out[name] = map[string][]string{}
+		for rawType, values := range types {
+			typ := strings.ToUpper(rawType)
+			for _, v := range values {
+				ip, ok := net.ParseIP(v), true
+				switch typ {
+				case "A":
+					ok = ip != nil && ip.To4() != nil
+				case "AAAA":
+					ok = ip != nil && ip.To4() == nil
+				case "CNAME":
+					_, ok = dns.IsDomainName(v)
+				case "TXT":
+				default:
+					return fmt.Errorf("records: %s: unsupported type %q (use A, AAAA, CNAME or TXT)", name, rawType)
+				}
+				if !ok {
+					return fmt.Errorf("records: %s: invalid %s value %q", name, typ, v)
+				}
+			}
+			out[name][typ] = append(out[name][typ], values...)
+		}
+		if n := len(out[name]["CNAME"]); n > 1 || n == 1 && len(out[name]) > 1 {
+			return fmt.Errorf("records: %s: a CNAME must be the only record for its name", name)
+		}
+	}
+	c.Records = out
+	return nil
 }
 
 func allowedIP(ip net.IP, cidrs []string) bool {

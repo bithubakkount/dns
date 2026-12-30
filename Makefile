@@ -1,19 +1,34 @@
 APP=localdns
-VERSION?=0.3.4
+VERSION?=0.4.0
+LDFLAGS=-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)
+PLATFORMS=darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 
-.PHONY: build test race fmt vet run check clean release
+.PHONY: build install try doctor test race fuzz fmt vet check clean release
 
+# Builds for the machine you are on.
 build:
-	mkdir -p bin
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)" -o bin/$(APP)-darwin-arm64 ./cmd/localdns
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/$(APP) ./cmd/localdns
+
+# Runs on port 5300, which needs no root and changes nothing on the system.
+try: build
+	./bin/$(APP) --config configs/localdns.yaml --port 5300
+
+# Installs or updates on macOS.
+install:
+	sh scripts/install-macos.sh
+
+doctor: build
+	./bin/$(APP) doctor
 
 test:
 	go test ./...
-
-check: fmt vet test
+	sh scripts/test-scripts.sh
 
 race:
 	go test -race ./...
+
+fuzz:
+	go test ./internal/app -run xxx -fuzz FuzzDNSInput -fuzztime 1m
 
 fmt:
 	gofmt -w cmd internal
@@ -21,16 +36,14 @@ fmt:
 vet:
 	go vet ./...
 
-run:
-	go run ./cmd/localdns --config configs/localdns.yaml
+check: fmt vet test
 
 clean:
 	rm -rf bin dist
 
-release:
-	mkdir -p dist
-	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)" -o dist/$(APP)-$(VERSION)-darwin-arm64 ./cmd/localdns
-	CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)" -o dist/$(APP)-$(VERSION)-darwin-amd64 ./cmd/localdns
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)" -o dist/$(APP)-$(VERSION)-linux-arm64 ./cmd/localdns
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)" -o dist/$(APP)-$(VERSION)-linux-amd64 ./cmd/localdns
+release: clean
+	set -e; for p in $(PLATFORMS); do \
+	  CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go build -trimpath -ldflags="$(LDFLAGS)" \
+	    -o dist/$(APP)-$(VERSION)-$${p%/*}-$${p#*/} ./cmd/localdns; \
+	done
 	shasum -a 256 dist/*
