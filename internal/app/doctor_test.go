@@ -50,6 +50,13 @@ func TestDoctorFindsProblems(t *testing.T) {
 			t.Errorf("got:\n%s", out)
 		}
 	})
+	t.Run("one upstream of two down", func(t *testing.T) {
+		s := startServer(t, "", "tcp://127.0.0.1:1", good.addr)
+		out, _ := doctor(s.cfg)
+		if strings.Contains(out, "FAIL  tcp://127.0.0.1:1") || !strings.Contains(out, "note  tcp://127.0.0.1:1") {
+			t.Errorf("got:\n%s", out)
+		}
+	})
 	t.Run("another DNS server on the port", func(t *testing.T) {
 		other := newUpstream(t, func(_, _ *dns.Msg) bool { return true })
 		cfg := testConfig(t, "", good.addr)

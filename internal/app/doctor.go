@@ -39,6 +39,7 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 	}
 	defer s.cache.Close()
 	reachable := 0
+	var failures []func()
 	for _, u := range s.upstreams {
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*s.upstreamTimeout())
@@ -52,7 +53,13 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 			if cfg.Upstreams.SOCKS5Proxy != "" {
 				fix = "check that Tor (or your proxy) is running at " + cfg.Upstreams.SOCKS5Proxy
 			}
-			fail(fix, "%s (%s): %v", u.label, u.transport, err)
+			failures = append(failures, func() {
+				if reachable > 0 {
+					note("%s (%s) did not answer this time, so the others are used: %v", u.label, u.transport, err)
+					return
+				}
+				fail(fix, "%s (%s): %v", u.label, u.transport, err)
+			})
 			continue
 		}
 		reachable++
@@ -64,6 +71,10 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 		}
 	}
 
+	// One slow server is what the others are for. Only none at all is a failure.
+	for _, report := range failures {
+		report()
+	}
 	if cfg.Tor {
 		note("the config says to use Tor, at %s", cfg.Upstreams.SOCKS5Proxy)
 	}
