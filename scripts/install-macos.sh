@@ -42,9 +42,20 @@ if [ ! -e "$CONFIG" ]; then
 fi
 ./bin/localdns --config "$CONFIG" --check-config
 case "$TOR" in
-  on|off) sudo ./bin/localdns tor "$TOR" --config "$CONFIG" >/dev/null ;;
-  ask) if [ "$NEW_CONFIG" = yes ] && [ -t 0 ]; then sudo ./bin/localdns setup --config "$CONFIG"; fi ;;
+  on|off) sudo ./bin/localdns tor "$TOR" --config "$CONFIG" --from-installer ;;
+  ask) if [ "$NEW_CONFIG" = yes ] && [ -t 0 ]; then sudo ./bin/localdns setup --config "$CONFIG" --from-installer; fi ;;
 esac
+
+USES_TOR=no
+if grep -q '^tor: true' "$CONFIG"; then USES_TOR=yes; fi
+if [ "$USES_TOR" = yes ] && grep -q socks5_proxy "$CONFIG"; then USES_TOR=own-proxy; fi
+if [ "$USES_TOR" = yes ] && ! nc -z 127.0.0.1 9050 2>/dev/null; then
+  command -v brew >/dev/null || { echo "Install and start Tor, then run this again." >&2; exit 1; }
+  echo "Starting Tor"
+  command -v tor >/dev/null || brew install tor
+  brew services start tor
+fi
+echo "Installing localdns. Please wait until the test results appear."
 
 # Stop every older copy, however it was started.
 sudo launchctl bootout "system/$LABEL" 2>/dev/null || true
@@ -58,6 +69,11 @@ done
 
 sudo install -o root -g wheel -m 755 bin/localdns "$BIN"
 sudo ln -sf "$BIN" /usr/local/bin/localdns
+# An older Homebrew copy comes first in PATH and would answer to "localdns".
+if command -v brew >/dev/null && brew list --formula localdns >/dev/null 2>&1; then
+  echo "Removing the older Homebrew copy (its settings file is kept)"
+  brew uninstall --formula localdns || echo "Could not remove it. Do that by hand: brew uninstall localdns" >&2
+fi
 sudo tee "$PLIST" >/dev/null <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -83,6 +99,13 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   if [ "$(dig +short +time=1 +tries=1 @127.0.0.1 check.localdns.test A 2>/dev/null)" = 127.0.0.1 ]; then
+    if [ "$USES_TOR" != no ]; then
+      echo "Waiting for Tor to connect (up to a minute)"
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        if dig +time=5 +tries=1 @127.0.0.1 example.com A 2>/dev/null | grep -q "status: NOERROR"; then break; fi
+        sleep 1
+      done
+    fi
     sh scripts/setup-dns.sh
     echo
     exec "$BIN" doctor --config "$CONFIG"
