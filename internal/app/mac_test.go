@@ -17,6 +17,7 @@ type fakeMac struct {
 	loaded  bool
 	log     []string
 	fail    string // command to fail
+	lsof    string
 	resolve map[string]bool
 }
 
@@ -42,6 +43,8 @@ func (f *fakeMac) run(name string, args ...string) (string, error) {
 		return "it broke", errors.New("exit 1")
 	}
 	switch args[0] {
+	case "-nP":
+		return f.lsof, nil
 	case "print":
 		if !f.loaded {
 			return "", errors.New("not found")
@@ -124,6 +127,21 @@ func TestMacStartLeavesDNSAloneWhenItDoesNotWork(t *testing.T) {
 			t.Errorf("%s: %v", broken, err)
 		}
 		f.want(t, "enable", "load")
+	}
+}
+
+func TestMacStartNamesTheProgramInTheWay(t *testing.T) {
+	const head = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+	for lsof, want := range map[string]string{
+		head + "Chrome 7 me 1u IPv4 0x1 0t0 UDP 10.0.0.2:5000->1.1.1.1:53\ndnsmasq 42 nobody 4u IPv4 0x1 0t0 UDP 127.0.0.1:53": "dnsmasq (process 42) already uses port 53",
+		head + "named 9 root 4u IPv4 0x1 0t0 TCP *:53 (LISTEN)":                                                                "named (process 9)",
+		head + "localdns 5 nobody 4u IPv4 0x1 0t0 UDP 127.0.0.1:53":                                                            "does not answer",
+	} {
+		f, m, _ := newFakeMac(t)
+		f.resolve[CheckName], f.lsof = false, lsof
+		if err := m.Start(macConfig(t), ""); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("got %v, want %q", err, want)
+		}
 	}
 }
 

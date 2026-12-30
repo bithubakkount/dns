@@ -70,10 +70,44 @@ sudo launchctl bootout "system/$LABEL" 2>/dev/null || true
 if command -v brew >/dev/null && brew list --formula localdns >/dev/null 2>&1; then
   sudo brew services stop localdns || true
 fi
-for pid in $(sudo lsof -nP -iUDP:53 2>/dev/null | awk '$1 ~ /^localdns/ {print $2}' | sort -u); do
+# macOS restarts a service that is merely killed, so remove the service itself.
+for label in $(sudo launchctl list | awk '$3 ~ /localdns/ {print $3}'); do
+  echo "Stopping the older service $label"
+  sudo launchctl bootout "system/$label" || true
+done
+for label in $(launchctl list | awk '$3 ~ /localdns/ && $3 !~ /^application\./ {print $3}'); do
+  echo "Stopping the older service $label"
+  launchctl bootout "gui/$(id -u)/$label" || true
+done
+for old in /Library/LaunchDaemons/*localdns*.plist /Library/LaunchAgents/*localdns*.plist "$HOME"/Library/LaunchAgents/*localdns*.plist; do
+  if [ -e "$old" ] && [ "$old" != "$PLIST" ]; then
+    echo "Removing the older service file $old"
+    sudo rm -f "$old"
+  fi
+done
+
+# Prints "process-id name" for everything that listens on port 53 here.
+port_users() {
+  sudo lsof -nP -iUDP:53 -iTCP:53 2>/dev/null | awk '
+    { name = $NF == "(LISTEN)" ? $(NF-1) : $NF }
+    name ~ /^(\*|127\.0\.0\.1):53$/ { print $2, $1 }' | sort -u
+}
+for pid in $(port_users | awk '$2 ~ /^localdns/ {print $1}'); do
   echo "Stopping an older localdns (process $pid)"
   sudo kill "$pid" || true
 done
+for _ in 1 2 3 4 5; do
+  if [ -z "$(port_users)" ]; then break; fi
+  sleep 1
+done
+if [ -n "$(port_users)" ]; then
+  echo "Another program already uses port 53, which localdns needs:" >&2
+  port_users | while read -r pid name; do
+    echo "  $name (process $pid): $(ps -o command= -p "$pid")" >&2
+  done
+  echo "Stop it, then run this again. Your DNS settings were not changed." >&2
+  exit 1
+fi
 
 sudo install -o root -g wheel -m 755 bin/localdns "$BIN"
 sudo ln -sf "$BIN" /usr/local/bin/localdns

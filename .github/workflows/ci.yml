@@ -73,7 +73,35 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
+      - name: The app builds with only the command line tools
+        run: |
+          sudo xcode-select --switch /Library/Developer/CommandLineTools
+          swiftc --version
+          sh scripts/build-app.sh
+      - name: Another DNS server in the way is named, and nothing changes
+        run: |
+          sudo python3 -c 'import socket,time; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("127.0.0.1",53)); time.sleep(600)' &
+          sleep 3
+          ! sh scripts/install-macos.sh --no-tor 2>&1 | tee /tmp/out
+          grep -A1 'already uses port 53' /tmp/out | grep -i python
+          sudo pkill -f 'socket.SOCK_DGRAM'
+          curl -fsS -o /dev/null https://example.com
+      - name: An older service that macOS keeps restarting
+        run: |
+          make build && sudo cp bin/localdns /usr/local/bin/localdns-old
+          sudo tee /Library/LaunchDaemons/homebrew.mxcl.localdns.plist >/dev/null <<'END'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+          <key>Label</key><string>homebrew.mxcl.localdns</string>
+          <key>ProgramArguments</key><array><string>/usr/local/bin/localdns-old</string></array>
+          <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+          </dict></plist>
+          END
+          sudo launchctl bootstrap system /Library/LaunchDaemons/homebrew.mxcl.localdns.plist
+          sleep 3
+          dig +short @127.0.0.1 check.localdns.test | grep 127.0.0.1
       - run: sh scripts/install-macos.sh --no-tor
+      - run: "! pgrep localdns-old && test ! -e /Library/LaunchDaemons/homebrew.mxcl.localdns.plist"
       - run: ps -axo user,command | grep '[P]rivilegedHelperTools/localdns' | grep '^nobody'
       - run: curl -fsS -o /dev/null https://example.com
       - name: The desktop app is installed and understands localdns

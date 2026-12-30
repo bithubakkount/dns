@@ -103,6 +103,9 @@ func (m *Mac) Start(cfg Config, service string) error {
 		time.Sleep(m.pause)
 	}
 	if err := m.waitFor(cfg, CheckName, 15*time.Second); err != nil {
+		if other := m.portUser(); other != "" {
+			return fmt.Errorf("%s already uses port 53, which localdns needs. Stop it and try again. Your DNS settings were left alone", other)
+		}
 		return fmt.Errorf("localdns does not answer, so your DNS settings were left alone (%v); see /var/log/localdns.log", err)
 	}
 	limit := 15 * time.Second
@@ -194,6 +197,21 @@ func (m *Mac) Restart(cfg Config) error {
 	m.flush()
 	m.say("localdns restarted")
 	return nil
+}
+
+// portUser names a program other than localdns that listens on port 53.
+func (m *Mac) portUser() string {
+	out, _ := m.run("lsof", "-nP", "-iUDP:53", "-iTCP:53")
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(strings.TrimSuffix(line, " (LISTEN)"))
+		if len(f) < 3 || strings.HasPrefix(f[0], "localdns") {
+			continue
+		}
+		if at := f[len(f)-1]; at == "127.0.0.1:53" || at == "*:53" {
+			return fmt.Sprintf("%s (process %s)", f[0], f[1])
+		}
+	}
+	return ""
 }
 
 func (m *Mac) flush() {

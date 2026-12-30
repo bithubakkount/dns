@@ -114,6 +114,9 @@ final class Model: ObservableObject {
     @Published var installed = true
     @Published var working: String?
     @Published var problem: String?
+    // Kept here and not as @State in the view, because @State needs all of Xcode
+    // to build and not just the command line tools.
+    @Published var newList = ""
 
     func refresh() async {
         guard FileManager.default.isExecutableFile(atPath: tool) else {
@@ -189,7 +192,6 @@ final class Model: ObservableObject {
 
 struct ContentView: View {
     @ObservedObject var model: Model
-    @State private var newList = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -250,20 +252,20 @@ struct ContentView: View {
                 }
             }
             HStack {
-                TextField("https://address of a list", text: $newList).onSubmit(add)
+                TextField("https://address of a list", text: $model.newList).onSubmit(add)
                 Button("Add", action: add).disabled(!canAdd)
             }
         }
         .disabled(model.working != nil)
     }
 
-    private var trimmed: String { newList.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmed: String { model.newList.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var canAdd: Bool { trimmed.hasPrefix("https://") || trimmed.hasPrefix("/") }
 
     private func add() {
         guard canAdd else { return }
         model.addList(trimmed)
-        newList = ""
+        model.newList = ""
     }
 
     private func note(for source: String) -> (text: String, bad: Bool)? {
