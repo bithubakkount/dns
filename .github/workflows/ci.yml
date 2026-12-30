@@ -56,6 +56,14 @@ jobs:
           sudo rm -f /etc/resolv.conf
           echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
       - run: ./bin/localdns doctor
+      - name: Ad blocking with the real list
+        run: |
+          ./bin/localdns block on --config /tmp/block.yaml
+          ./bin/localdns --config /tmp/block.yaml --port 5300 --http-port 8054 &
+          sleep 15
+          curl -fsS http://127.0.0.1:8054/stats
+          test "$(dig +short @127.0.0.1 -p 5300 doubleclick.net)" = 0.0.0.0
+          test "$(dig +short @127.0.0.1 -p 5300 example.com)" != 0.0.0.0
       - run: curl -fsS -o /dev/null https://example.com
 
   # Installs it on a real Mac the way the README says, uses it, and removes it.

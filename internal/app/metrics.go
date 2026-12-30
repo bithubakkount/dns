@@ -21,6 +21,11 @@ var (
 		Help: "DNS cache misses.",
 	})
 
+	blockedQueries = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "localdns_blocked_total",
+		Help: "Queries answered as blocked.",
+	})
+
 	upstreamFailures = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "localdns_upstream_failures_total",
 		Help: "Failed upstream resolution attempts.",
@@ -28,5 +33,5 @@ var (
 )
 
 func init() {
-	prometheus.MustRegister(queries, cacheHits, cacheMisses, upstreamFailures)
+	prometheus.MustRegister(queries, cacheHits, cacheMisses, blockedQueries, upstreamFailures)
 }

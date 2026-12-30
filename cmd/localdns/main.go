@@ -17,8 +17,9 @@ const usage = `localdns: a local caching DNS resolver
 Usage:
   localdns [flags]          run the resolver
   localdns doctor [flags]   test every step and say what is wrong
-  localdns setup [flags]    choose between direct lookups and Tor
-  localdns tor on|off       make that choice without questions
+  localdns setup [flags]    choose about Tor and ad blocking
+  localdns tor on|off       send lookups through Tor, or directly
+  localdns block on|off     block ads and trackers, or do not
 
 Flags:
 `
@@ -27,16 +28,16 @@ func main() {
 	args, command := os.Args[1:], "run"
 	if len(args) > 0 {
 		switch args[0] {
-		case "run", "doctor", "setup", "tor":
+		case "run", "doctor", "setup", "tor", "block":
 			command, args = args[0], args[1:]
 		}
 	}
-	torChoice := ""
-	if command == "tor" {
+	choice := ""
+	if command == "tor" || command == "block" {
 		if len(args) == 0 || args[0] != "on" && args[0] != "off" {
-			exit(2, "usage: localdns tor on|off [--config file]")
+			exit(2, "usage: localdns %s on|off [--config file]", command)
 		}
-		torChoice, args = args[0], args[1:]
+		choice, args = args[0], args[1:]
 	}
 
 	fs := flag.NewFlagSet("localdns", flag.ExitOnError)
@@ -46,6 +47,7 @@ func main() {
 	}
 	configPath := fs.String("config", "", "configuration file (default: the first standard location that exists, else built-in defaults)")
 	port := fs.Int("port", 0, "DNS port, for this run only")
+	httpPort := fs.Int("http-port", 0, "port for /stats and health checks, for this run only")
 	tor := fs.Bool("tor", false, "send lookups through Tor, for this run only (--tor=false turns it off)")
 	checkConfig := fs.Bool("check-config", false, "validate configuration and exit")
 	fromInstaller := fs.Bool("from-installer", false, "used by the installer: leave out the instructions it takes care of")
@@ -66,15 +68,18 @@ func main() {
 		path = app.FindConfig()
 	}
 
-	if command == "setup" || command == "tor" {
+	if command == "setup" || command == "tor" || command == "block" {
 		if path == "" {
 			path = app.DefaultConfigPaths[0]
 		}
 		var err error
-		if command == "setup" {
+		switch command {
+		case "setup":
 			err = app.Setup(os.Stdin, os.Stdout, path, !*fromInstaller)
-		} else {
-			err = app.ChooseTor(os.Stdout, path, torChoice == "on", !*fromInstaller)
+		case "tor":
+			err = app.ChooseTor(os.Stdout, path, choice == "on", !*fromInstaller)
+		case "block":
+			err = app.ChooseBlocking(os.Stdout, path, choice == "on")
 		}
 		if errors.Is(err, os.ErrPermission) {
 			exit(1, "%v (try again with sudo)", err)
@@ -92,6 +97,8 @@ func main() {
 		switch f.Name {
 		case "port":
 			overrides = append(overrides, func(c *app.Config) { c.Listen.Port = *port })
+		case "http-port":
+			overrides = append(overrides, func(c *app.Config) { c.HTTP.Port = *httpPort })
 		case "tor":
 			overrides = append(overrides, func(c *app.Config) { c.Tor = *tor })
 		}

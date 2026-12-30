@@ -161,10 +161,10 @@ func (s *Server) lookupBudget() time.Duration {
 }
 
 // byHealth lists the upstreams in configured order, recently failed ones last.
-func (s *Server) byHealth() []*upstream {
+func byHealth(upstreams []*upstream) []*upstream {
 	now := time.Now()
 	var up, down []*upstream
-	for _, u := range s.upstreams {
+	for _, u := range upstreams {
 		if u.coolingDown(now) {
 			down = append(down, u)
 		} else {
@@ -174,12 +174,23 @@ func (s *Server) byHealth() []*upstream {
 	return append(up, down...)
 }
 
+// allDown reports whether every server for name has just failed.
+func (s *Server) allDown(name string) bool {
+	now := time.Now()
+	for _, u := range s.upstreamsFor(name) {
+		if !u.coolingDown(now) {
+			return false
+		}
+	}
+	return true
+}
+
 // exchange asks the upstreams in turn until one gives a usable answer.
 func (s *Server) exchange(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
 	var errs []error
 	for attempt := 0; attempt < max(1, s.cfg.Upstreams.Attempts); attempt++ {
 		unreachable := false
-		for _, u := range s.byHealth() {
+		for _, u := range byHealth(s.upstreamsFor(msg.Question[0].Name)) {
 			if ctx.Err() != nil {
 				return nil, errors.Join(append(errs, ctx.Err())...)
 			}

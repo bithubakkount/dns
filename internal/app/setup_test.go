@@ -39,7 +39,7 @@ func TestTorOption(t *testing.T) {
 
 func TestSetTorKeepsTheRestOfTheFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "new", "localdns.yaml")
-	if err := SetTor(p, true); err != nil {
+	if err := SetSwitch(p, "tor", true); err != nil {
 		t.Fatal(err)
 	}
 	if c, err := LoadConfig(p); err != nil || !c.Tor {
@@ -54,7 +54,7 @@ func TestSetTorKeepsTheRestOfTheFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, on := range []bool{true, false, true} {
-		if err := SetTor(p, on); err != nil {
+		if err := SetSwitch(p, "tor", on); err != nil {
 			t.Fatal(err)
 		}
 		b, _ := os.ReadFile(p)
@@ -72,7 +72,7 @@ func TestSetTorKeepsTheRestOfTheFile(t *testing.T) {
 	// Plain UDP cannot go through Tor, so the file must stay as it was.
 	udp := "upstreams: {transport: udp, servers: [1.1.1.1]}\n"
 	_ = os.WriteFile(p, []byte(udp), 0o600)
-	if err := SetTor(p, true); err == nil {
+	if err := SetSwitch(p, "tor", true); err == nil {
 		t.Error("saved a configuration that cannot work")
 	}
 	if b, _ := os.ReadFile(p); string(b) != udp {
@@ -83,19 +83,26 @@ func TestSetTorKeepsTheRestOfTheFile(t *testing.T) {
 func TestSetupQuestion(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "localdns.yaml")
 	for _, tc := range []struct {
-		input string
-		tor   bool
-	}{{"2\n", true}, {"\n", true}, {"maybe\n1\n", false}, {"\n", false}} {
+		input      string
+		tor, block bool
+	}{{"2\ny\n", true, true}, {"\n\n", true, true}, {"maybe\n1\nN\n", false, false}, {"\n\n", false, false}, {"1\nperhaps\ny\n", false, true}} {
 		var out bytes.Buffer
 		if err := Setup(strings.NewReader(tc.input), &out, p, true); err != nil {
 			t.Fatal(err)
 		}
-		if c, err := LoadConfig(p); err != nil || c.Tor != tc.tor {
-			t.Errorf("after %q: tor=%v, want %v (%v)", tc.input, c.Tor, tc.tor, err)
+		if c, err := LoadConfig(p); err != nil || c.Tor != tc.tor || c.BlockAds != tc.block {
+			t.Errorf("after %q: tor=%v block=%v (%v)", tc.input, c.Tor, c.BlockAds, err)
 		}
 	}
+	before, _ := os.ReadFile(p)
+	if err := Setup(strings.NewReader("2\n"), &bytes.Buffer{}, p, true); err == nil {
+		t.Error("stopped halfway, but it was accepted")
+	}
+	if after, _ := os.ReadFile(p); !bytes.Equal(before, after) {
+		t.Error("stopped halfway, but something was saved")
+	}
 	var out bytes.Buffer
-	if err := Setup(strings.NewReader("2\n"), &out, p, false); err != nil || strings.Contains(out.String(), "brew") {
+	if err := Setup(strings.NewReader("2\nn\n"), &out, p, false); err != nil || strings.Contains(out.String(), "brew") {
 		t.Errorf("the installer starts Tor itself, but the user is told to: %v\n%s", err, out.String())
 	}
 	if err := Setup(strings.NewReader(""), &bytes.Buffer{}, p, true); err == nil {

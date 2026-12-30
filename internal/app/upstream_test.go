@@ -61,7 +61,7 @@ func TestDeadUpstreamCostsOneTimeout(t *testing.T) {
 		t.Errorf("dead server is reported as %+v", st)
 	}
 	s.upstreams[0].downUntil = time.Now().Add(-time.Second)
-	if s.byHealth()[0] != s.upstreams[0] {
+	if byHealth(s.upstreams)[0] != s.upstreams[0] {
 		t.Error("the server is not retried after its cooldown")
 	}
 }

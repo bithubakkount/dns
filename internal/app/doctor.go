@@ -115,6 +115,12 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 			if after.Tor {
 				ok("lookups go through Tor")
 			}
+			switch {
+			case cfg.BlockAds && after.BlockedDomains == 0:
+				note("ad blocking is on, but no block list is loaded yet; see the log")
+			case after.BlockedDomains > 0:
+				ok("%d ad and tracker domains are blocked, %d queries so far", after.BlockedDomains, after.Blocked)
+			}
 			if after.Tor != cfg.Tor {
 				note("the config file and the running localdns disagree about Tor; restart it")
 			}

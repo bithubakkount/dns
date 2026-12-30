@@ -30,8 +30,18 @@ type Config struct {
 	// Tor sends every lookup through Tor. It fills in upstreams.socks5_proxy.
 	Tor bool `yaml:"tor"`
 	// User is who localdns becomes after opening its ports as root.
-	User   string `yaml:"user"`
-	Rebind struct {
+	User string `yaml:"user"`
+	// BlockAds turns the block lists on. Blocking holds the details.
+	BlockAds bool `yaml:"block_ads"`
+	Blocking struct {
+		Lists   []string `yaml:"lists"`
+		Block   []string `yaml:"block"`
+		Allow   []string `yaml:"allow"`
+		Refresh Duration `yaml:"refresh"`
+	} `yaml:"blocking"`
+	// Forward sends single domains to their own servers.
+	Forward map[string][]string `yaml:"forward"`
+	Rebind  struct {
 		// Allow lists domains that may resolve to private addresses.
 		Allow []string `yaml:"allow"`
 	} `yaml:"rebind"`
@@ -55,6 +65,9 @@ type Config struct {
 		MaxTTL     Duration `yaml:"max_ttl"`
 		MinTTL     Duration `yaml:"min_ttl"`
 		StaleTTL   Duration `yaml:"stale_ttl"`
+		// StaleIfError is how long after its expiry an answer may still be
+		// used when no upstream can be reached.
+		StaleIfError Duration `yaml:"stale_if_error"`
 	} `yaml:"cache"`
 	Upstreams struct {
 		Servers   []string `yaml:"servers"`
@@ -156,6 +169,11 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Cache.MaxTTL, Duration(24*time.Hour))
 	setDefault(&c.Cache.MinTTL, Duration(time.Second))
 	setDefault(&c.Cache.StaleTTL, Duration(30*time.Second))
+	setDefault(&c.Cache.StaleIfError, Duration(24*time.Hour))
+	setDefault(&c.Blocking.Refresh, Duration(24*time.Hour))
+	if c.Blocking.Lists == nil {
+		c.Blocking.Lists = []string{DefaultBlockList}
+	}
 
 	u := &c.Upstreams
 	setDefault(&u.Timeout, Duration(2*time.Second))
@@ -222,6 +240,7 @@ func (c *Config) validate() error {
 	}
 	for name, d := range map[string]Duration{
 		"cache.min_ttl": c.Cache.MinTTL, "cache.max_ttl": c.Cache.MaxTTL, "cache.stale_ttl": c.Cache.StaleTTL,
+		"cache.stale_if_error": c.Cache.StaleIfError, "blocking.refresh": c.Blocking.Refresh,
 		"redis.timeout": c.Redis.Timeout, "upstreams.timeout": c.Upstreams.Timeout, "shutdown_timeout": c.ShutdownTimeout,
 	} {
 		if d < 0 {
@@ -241,6 +260,35 @@ func (c *Config) validate() error {
 		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) &&
 			(!c.Redis.TLS || c.Redis.Password == "") {
 			return errors.New("redis: a server on another machine needs both tls: true and a password")
+		}
+	}
+	for _, l := range c.Blocking.Lists {
+		if !strings.HasPrefix(l, "https://") && !strings.HasPrefix(l, "/") {
+			return fmt.Errorf("blocking.lists: %q must be an https:// address or a full file path", l)
+		}
+	}
+	for key, names := range map[string][]string{"block": c.Blocking.Block, "allow": c.Blocking.Allow} {
+		for _, n := range names {
+			if name := normalizeName(strings.TrimPrefix(n, "*.")); name == "" || strings.ContainsAny(name, "/:* ") {
+				return fmt.Errorf("blocking.%s: invalid domain %q", key, n)
+			}
+		}
+	}
+	zones, err := parseForwards(*c)
+	if err != nil {
+		return fmt.Errorf("forward: %w", err)
+	}
+	for _, z := range zones {
+		if z.domain == "" || len(z.upstreams) == 0 {
+			return errors.New("forward: every entry needs a domain and at least one server")
+		}
+		for _, u := range z.upstreams {
+			if c.isSelf(u.addr) {
+				return fmt.Errorf("forward: %s: %q is localdns itself, which would loop", z.domain, u.label)
+			}
+			if c.Upstreams.SOCKS5Proxy != "" && !u.private() {
+				return fmt.Errorf("forward: %s: %q would bypass the proxy; with Tor only private addresses are allowed", z.domain, u.label)
+			}
 		}
 	}
 	for i, d := range c.Rebind.Allow {

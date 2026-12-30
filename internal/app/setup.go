@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -16,11 +17,11 @@ import (
 // DefaultTorProxy is where a standard Tor installation listens.
 const DefaultTorProxy = "127.0.0.1:9050"
 
-var torLine = regexp.MustCompile(`(?m)^tor:.*$`)
-
-// SetTor saves the Tor choice in the config file at path, creating the file if
-// needed. Everything else in it, comments included, stays as it is.
-func SetTor(path string, on bool) error {
+// SetSwitch turns a top-level setting ("tor" or "block_ads") on or off in the
+// config file at path, creating the file if needed. Everything else in it,
+// comments included, stays as it is.
+func SetSwitch(path, key string, on bool) error {
+	keyLine := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:.*$`)
 	mode := os.FileMode(0o644)
 	old, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -32,10 +33,10 @@ func SetTor(path string, on bool) error {
 	if len(strings.TrimSpace(string(old))) == 0 {
 		old = []byte("upstreams:\n  transport: doh\n")
 	}
-	line := fmt.Sprintf("tor: %t", on)
+	line := fmt.Sprintf("%s: %t", key, on)
 	var text string
-	if torLine.Match(old) {
-		text = torLine.ReplaceAllString(string(old), line)
+	if keyLine.Match(old) {
+		text = keyLine.ReplaceAllString(string(old), line)
 	} else {
 		text = line + "\n" + string(old)
 	}
@@ -59,7 +60,8 @@ func SetTor(path string, on bool) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// Setup asks how lookups should be sent and saves the answer.
+// Setup asks how lookups should be sent and whether to block ads, and saves the
+// answers. Nothing is saved unless both questions are answered.
 func Setup(in io.Reader, out io.Writer, path string, hints bool) error {
 	cfg := Config{}
 	if _, err := os.Stat(path); err == nil {
@@ -76,26 +78,61 @@ func Setup(in io.Reader, out io.Writer, path string, hints bool) error {
 		current = "2"
 	}
 	lines := bufio.NewScanner(in)
+	route, err := choose(lines, out, "Choose 1 or 2", current, "1", "2")
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(out, "\nBlock ads and trackers on this computer? If a site breaks, add its domain to\n"+
+		"blocking.allow, or run: sudo localdns block off\n\n")
+	current = "n"
+	if cfg.BlockAds {
+		current = "y"
+	}
+	block, err := choose(lines, out, "Block them, y or n", current, "y", "n")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out)
+	if err := ChooseBlocking(out, path, block == "y"); err != nil {
+		return err
+	}
+	return ChooseTor(out, path, route == "2", hints)
+}
+
+// choose repeats a question until one of the options, or nothing, is entered.
+func choose(lines *bufio.Scanner, out io.Writer, question, current string, options ...string) (string, error) {
 	for {
-		fmt.Fprintf(out, "Choose 1 or 2 [%s]: ", current)
+		fmt.Fprintf(out, "%s [%s]: ", question, current)
 		if !lines.Scan() {
 			fmt.Fprintln(out)
-			return errors.New("no answer, nothing changed")
+			return "", errors.New("no answer, nothing changed")
 		}
-		choice := strings.TrimSpace(lines.Text())
-		if choice == "" {
-			choice = current
+		answer := strings.ToLower(strings.TrimSpace(lines.Text()))
+		if answer == "" {
+			return current, nil
 		}
-		if choice != "1" && choice != "2" {
-			continue
+		if slices.Contains(options, answer) {
+			return answer, nil
 		}
-		return ChooseTor(out, path, choice == "2", hints)
 	}
+}
+
+// ChooseBlocking saves whether ads and trackers are blocked.
+func ChooseBlocking(out io.Writer, path string, on bool) error {
+	if err := SetSwitch(path, "block_ads", on); err != nil {
+		return err
+	}
+	state := "off"
+	if on {
+		state = "on"
+	}
+	fmt.Fprintf(out, "Saved in %s: ad blocking is %s.\n", path, state)
+	return nil
 }
 
 // ChooseTor saves the choice and, with hints, says what is left to do.
 func ChooseTor(out io.Writer, path string, on, hints bool) error {
-	if err := SetTor(path, on); err != nil {
+	if err := SetSwitch(path, "tor", on); err != nil {
 		return err
 	}
 	if !on {
