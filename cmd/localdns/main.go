@@ -48,6 +48,7 @@ func main() {
 	port := fs.Int("port", 0, "DNS port, for this run only")
 	tor := fs.Bool("tor", false, "send lookups through Tor, for this run only (--tor=false turns it off)")
 	checkConfig := fs.Bool("check-config", false, "validate configuration and exit")
+	fromInstaller := fs.Bool("from-installer", false, "used by the installer: leave out the instructions it takes care of")
 	version := fs.Bool("version", false, "print version and exit")
 	_ = fs.Parse(args)
 
@@ -71,16 +72,18 @@ func main() {
 		}
 		var err error
 		if command == "setup" {
-			err = app.Setup(os.Stdin, os.Stdout, path)
+			err = app.Setup(os.Stdin, os.Stdout, path, !*fromInstaller)
 		} else {
-			err = app.ChooseTor(os.Stdout, path, torChoice == "on")
+			err = app.ChooseTor(os.Stdout, path, torChoice == "on", !*fromInstaller)
 		}
 		if errors.Is(err, os.ErrPermission) {
 			exit(1, "%v (try again with sudo)", err)
 		} else if err != nil {
 			exit(1, "%v", err)
 		}
-		fmt.Println("Restart localdns to apply it. On macOS: sudo launchctl kickstart -k system/io.github.bithubakkount.localdns")
+		if !*fromInstaller {
+			fmt.Println("Restart localdns to apply it. On macOS: sudo launchctl kickstart -k system/io.github.bithubakkount.localdns")
+		}
 		return
 	}
 
