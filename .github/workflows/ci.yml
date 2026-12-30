@@ -83,10 +83,6 @@ jobs:
           "$app" --status | tee /dev/stderr | grep 'running=true in_use=true tor=false block_ads=false lists=1'
           codesign --verify /Applications/localdns.app
           open /Applications/localdns.app && sleep 5 && pgrep localdns-app
-      - name: Picture
-        run: |
-          /Applications/localdns.app/Contents/MacOS/localdns-app --picture /tmp/p.png && echo "PNG1 $(base64 -i /tmp/p.png | tr -d '\n')"
-          sips -s format png /Applications/localdns.app/Contents/Resources/icon.icns --out /tmp/i.png -z 256 256 >/dev/null && echo "PNG2 $(base64 -i /tmp/i.png | tr -d '\n')"
       - name: Stop, change the settings, start again, as the app does
         run: |
           sudo localdns stop
