@@ -70,6 +70,8 @@ func TestCacheCountsTTLDown(t *testing.T) {
 
 // age makes an entry look as if it was stored d earlier.
 func age(c *Cache, k string, d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	el := c.mem[k]
 	it := el.Value.(memItem)
 	it.val.StoredAt = it.val.StoredAt.Add(-d)

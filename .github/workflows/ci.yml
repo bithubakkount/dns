@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A newer push makes the older run of a branch pointless. Mac machines are scarce.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
