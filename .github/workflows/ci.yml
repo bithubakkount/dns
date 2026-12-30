@@ -132,11 +132,6 @@ jobs:
           ! localdns activity | grep iana.org
           curl -fsS -o /dev/null https://www.iana.org
           sudo localdns activity off && sudo localdns restart
-      - name: Picture
-        run: |
-          app=/Applications/localdns.app/Contents/MacOS/localdns-app
-          "$app" --picture /tmp/p.png && echo "PNG1 $(base64 -i /tmp/p.png | tr -d '\n')"
-          "$app" --picture /tmp/q.png activity && echo "PNG2 $(base64 -i /tmp/q.png | tr -d '\n')"
       - name: Stop, change the settings, start again, as the app does
         run: |
           sudo localdns stop
