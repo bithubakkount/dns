@@ -113,7 +113,7 @@ jobs:
         run: |
           app=/Applications/localdns.app/Contents/MacOS/localdns-app
           "$app" --self-test
-          "$app" --status | tee /dev/stderr | grep 'running=true in_use=true tor=false block_ads=false lists=1'
+          "$app" --status | tee /dev/stderr | grep 'running=true in_use=true tor=false block_ads=false lists=1 remember=3600 .* sites=-1'
           codesign --verify /Applications/localdns.app
           open /Applications/localdns.app && sleep 5 && pgrep localdns-app
       - name: Restarting keeps the cache
@@ -122,6 +122,21 @@ jobs:
           sudo localdns restart
           curl -fsS http://127.0.0.1:8053/stats | tee /dev/stderr | grep -E '"restored": [1-9]'
           sudo stat -f '%Su %Lp' /var/db/localdns/cache | grep 'root 600'
+      - name: Counting per website, and forgetting
+        run: |
+          app=/Applications/localdns.app/Contents/MacOS/localdns-app
+          sudo localdns activity on && sudo localdns restart
+          curl -fsS -o /dev/null https://www.iana.org && localdns activity | tee /dev/stderr | grep iana.org
+          "$app" --status | grep -E 'sites=[1-9]'
+          sudo localdns forget && sleep 1
+          ! localdns activity | grep iana.org
+          curl -fsS -o /dev/null https://www.iana.org
+          sudo localdns activity off && sudo localdns restart
+      - name: Picture
+        run: |
+          app=/Applications/localdns.app/Contents/MacOS/localdns-app
+          "$app" --picture /tmp/p.png && echo "PNG1 $(base64 -i /tmp/p.png | tr -d '\n')"
+          "$app" --picture /tmp/q.png activity && echo "PNG2 $(base64 -i /tmp/q.png | tr -d '\n')"
       - name: Stop, change the settings, start again, as the app does
         run: |
           sudo localdns stop

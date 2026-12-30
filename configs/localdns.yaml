@@ -11,6 +11,15 @@ block_ads: false
 # one line. Change it with: sudo localdns lists add <address>
 block_lists: ["https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"]
 
+# Keep every answer at least this long, whatever the site says. Longer means fewer
+# requests, but also longer trouble when a site moves. "1s" follows each site.
+# Change it with: sudo localdns remember 1h
+remember: 1h
+
+# Count lookups per website, for "localdns activity" and the app. The list shows
+# what you do online. It stays in memory and is gone after a restart.
+record_names: false
+
 # Root is only used to open port 53. After that localdns becomes this user.
 user: nobody
 
@@ -37,7 +46,6 @@ cache:
   # Keeps the cache across restarts. Only root can read it, because it shows
   # which sites were visited. "none" turns it off.
   # file: /var/db/localdns/cache
-  min_ttl: 1s
   max_ttl: 24h
   stale_ttl: 30s       # serve an expired answer this long while refreshing it
   stale_if_error: 24h  # and this long when no server can be reached

@@ -51,8 +51,8 @@ your DNS settings only once localdns is answering.
 ### The app
 
 The installer puts **localdns** in your Applications folder. It switches localdns
-on and off, turns Tor and ad blocking on and off, and adds and removes block
-lists. Every change asks for your password, because it affects the whole Mac.
+on and off, turns Tor and ad blocking on and off, manages block lists, sets how
+long answers are kept, and shows how lookups were answered. Every change asks for your password, because it affects the whole Mac.
 
 The same from Terminal:
 
@@ -63,6 +63,9 @@ sudo localdns tor on             # or off
 sudo localdns block on           # or off
 sudo localdns lists add https://example.com/list.txt     # or remove
 sudo localdns restart            # apply the changes
+sudo localdns remember 1h        # keep answers at least this long
+sudo localdns forget             # clear all remembered answers
+localdns activity                # what was answered from memory, blocked, sent out
 localdns status
 ```
 
@@ -178,9 +181,19 @@ that at the next start. A saved answer is used at once for up to a day
 (`cache.stale_if_error`), even if it has expired, and refreshed in the background.
 In the rare case that a site has moved in between, reload the page.
 
+Answers are kept for at least an hour, even if a site asks for less, so that
+fewer requests go out. If a site moves in that time it may not load; then run
+`sudo localdns forget`. `sudo localdns remember 1s` follows each site's own limit.
+
 The file shows which sites were visited, so only root can read it. Turn it off
-with `cache.file: none`. To forget everything:
-`sudo localdns stop && sudo rm /var/db/localdns/cache && sudo localdns start`.
+with `cache.file: none`.
+
+### Counting per website
+
+`sudo localdns activity on` counts lookups per website and kind. DNS only carries
+names: it does not say which page asked, or what is downloaded, so the kind is a
+guess from words in the name such as `img` or `fonts`. The list is never saved, but
+other programs on this computer can read it while it is on.
 
 ### Redis
 
@@ -220,6 +233,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
   another machine needs a password and TLS; the current folder is no longer
   searched for a configuration.
 - New: a macOS installer and desktop app, and commands to start and stop.
+- Answers are kept for at least an hour (`remember`), and `localdns forget` clears
+  them. `localdns activity` shows where answers came from.
 - New: ad and tracker blocking; `forward` for a VPN or router; old answers are
   used for up to 24 hours when no server can be reached; private names stay
   private; Firefox is told to use localdns unless you chose otherwise in it.

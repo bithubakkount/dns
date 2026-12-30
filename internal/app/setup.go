@@ -25,6 +25,15 @@ func SetSwitch(path, key string, on bool) error {
 	return setLine(path, key, fmt.Sprint(on))
 }
 
+// SetRemember saves the shortest time to keep answers, such as "1h".
+func SetRemember(path, value string) error {
+	d, err := time.ParseDuration(value)
+	if err != nil || d < time.Second {
+		return fmt.Errorf("%q is not a time such as 1h or 30m (at least 1s)", value)
+	}
+	return setLine(path, "remember", value)
+}
+
 // AddBlockList and RemoveBlockList change which lists are used.
 func AddBlockList(path, source string) error {
 	return changeBlockLists(path, func(lists []string) ([]string, error) {

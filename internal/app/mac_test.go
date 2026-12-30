@@ -66,7 +66,7 @@ func (f *fakeMac) run(name string, args ...string) (string, error) {
 	case "bootout":
 		f.loaded = false
 		f.log = append(f.log, "unload")
-	case "enable", "disable", "kickstart":
+	case "enable", "disable", "kickstart", "kill":
 		f.log = append(f.log, args[0])
 	}
 	return "", nil

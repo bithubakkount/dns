@@ -34,6 +34,10 @@ type Config struct {
 	User string `yaml:"user"`
 	// BlockAds turns the block lists on. Blocking holds the details.
 	BlockAds bool `yaml:"block_ads"`
+	// Remember is the shortest time to keep an answer, whatever the site says.
+	Remember Duration `yaml:"remember"`
+	// RecordNames counts lookups per name, for the activity report.
+	RecordNames bool `yaml:"record_names"`
 	// BlockLists are the lists to use. On one line, so that commands and the
 	// desktop app can change them without touching the rest of the file.
 	BlockLists []string `yaml:"block_lists"`
@@ -174,7 +178,11 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Cache.MaxEntries, 20000)
 	setDefault(&c.Cache.File, defaultCacheFile())
 	setDefault(&c.Cache.MaxTTL, Duration(24*time.Hour))
-	setDefault(&c.Cache.MinTTL, Duration(time.Second))
+	if c.Remember != 0 {
+		c.Cache.MinTTL = c.Remember
+	}
+	setDefault(&c.Cache.MinTTL, min(Duration(time.Hour), c.Cache.MaxTTL))
+	c.Remember = c.Cache.MinTTL
 	setDefault(&c.Cache.StaleTTL, Duration(30*time.Second))
 	setDefault(&c.Cache.StaleIfError, Duration(24*time.Hour))
 	setDefault(&c.Blocking.Refresh, Duration(24*time.Hour))
@@ -261,7 +269,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("cache.file: %q must be a full path, or none", c.Cache.File)
 	}
 	if c.Cache.MinTTL > c.Cache.MaxTTL {
-		return errors.New("cache.min_ttl must not be larger than cache.max_ttl")
+		return errors.New("remember (or cache.min_ttl) must not be larger than cache.max_ttl")
 	}
 
 	if c.Redis.Address != "" {

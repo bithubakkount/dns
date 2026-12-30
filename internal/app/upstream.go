@@ -246,6 +246,8 @@ func (s *Server) failureHint(err error) string {
 }
 
 func (s *Server) exchangeUpstream(ctx context.Context, u *upstream, msg *dns.Msg) (*dns.Msg, error) {
+	s.sent.Add(1)
+	s.activity.count(msg.Question[0].Name, Counts{Sent: 1})
 	var resp *dns.Msg
 	var err error
 	switch u.transport {

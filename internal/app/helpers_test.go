@@ -152,6 +152,9 @@ user: root # the tests themselves must not give up root
 rebind: {allow: [test]} # the fake upstreams use private addresses
 upstreams: {timeout: 300ms, servers: ["%s"]}
 %s`, port, httpPort, strings.Join(servers, `","`), extra)), func(c *Config) {
+		if c.Remember == 0 {
+			setDefault(&c.Cache.MinTTL, Duration(time.Second))
+		}
 		setDefault(&c.Cache.File, "none") // tests must not touch the real one
 	})
 	if err != nil {

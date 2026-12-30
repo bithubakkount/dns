@@ -157,9 +157,9 @@ func (s *Server) openCacheFile() {
 		s.logger.Warn("starting with an empty cache", "error", err)
 		return
 	}
-	s.restored = s.cache.restore(entries)
-	if s.restored > 0 {
-		s.logger.Info("cache restored", "answers", s.restored)
+	if n := s.cache.restore(entries); n > 0 {
+		s.restored.Store(int64(n))
+		s.logger.Info("cache restored", "answers", n)
 	}
 }
 

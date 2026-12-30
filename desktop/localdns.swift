@@ -17,13 +17,51 @@ struct ListStats: Decodable {
     var error: String?
 }
 
+/// How the questions were answered. Together they are all questions.
+struct Answers: Decodable {
+    var fromMemory = 0
+    var asked = 0
+    var blocked = 0
+    var local = 0
+    var failed = 0
+    var refused = 0
+}
+
 struct Stats: Decodable {
+    var since: Double
     var queries: Int
-    var hitRatePercent: Double
-    var blocked: Int
-    var blockedDomains: Int
-    var tor: Bool
+    var sent: Int
+    var answers: Answers
     var blockLists: [ListStats]
+}
+
+struct NameActivity: Decodable {
+    var name: String
+    var kind: String
+    var questions: Int
+    var fromMemory: Int
+    var blocked: Int
+    var sent: Int
+}
+
+struct SiteActivity: Decodable {
+    var site: String
+    var questions: Int
+    var fromMemory: Int
+    var blocked: Int
+    var sent: Int
+    var names: [NameActivity]
+}
+
+struct KindActivity: Decodable {
+    var kind: String
+    var questions: Int
+    var sent: Int
+}
+
+struct Activity: Decodable {
+    var sites: [SiteActivity]
+    var kinds: [KindActivity]
 }
 
 struct Status: Decodable {
@@ -34,7 +72,10 @@ struct Status: Decodable {
     var torReady = false
     var blockAds = false
     var blockLists: [String] = []
+    var rememberSeconds = 3600
+    var recordNames = false
     var stats: Stats?
+    var activity: Activity?
 
     static func parse(_ data: Data) throws -> Status {
         let decoder = JSONDecoder()
@@ -108,6 +149,11 @@ func isTorInstalled() -> Bool {
 
 // MARK: - State
 
+enum Tab: String, CaseIterable {
+    case settings = "Settings"
+    case activity = "Activity"
+}
+
 @MainActor
 final class Model: ObservableObject {
     @Published var status = Status()
@@ -117,6 +163,8 @@ final class Model: ObservableObject {
     // Kept here and not as @State in the view, because @State needs all of Xcode
     // to build and not just the command line tools.
     @Published var newList = ""
+    @Published var tab = Tab.settings
+    @Published var askedToForget = false
 
     func refresh() async {
         guard FileManager.default.isExecutableFile(atPath: tool) else {
@@ -179,6 +227,18 @@ final class Model: ObservableObject {
         perform(on ? "Turning ad blocking on" : "Turning ad blocking off", [["block", on ? "on" : "off"], ["restart"]])
     }
 
+    func setRemember(_ seconds: Int) {
+        perform("Changing how long answers are kept", [["remember", "\(seconds)s"], ["restart"]])
+    }
+
+    func setRecording(_ on: Bool) {
+        perform(on ? "Turning the website list on" : "Turning the website list off", [["activity", on ? "on" : "off"], ["restart"]])
+    }
+
+    func forget() {
+        perform("Forgetting all answers", [["forget"]])
+    }
+
     func addList(_ source: String) {
         perform("Adding the list", [["lists", "add", source], ["restart"]])
     }
@@ -198,7 +258,7 @@ struct ContentView: View {
             if model.installed { controls } else { notInstalled }
         }
         .padding(20)
-        .frame(width: 400)
+        .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -220,15 +280,61 @@ struct ContentView: View {
             Spacer()
             toggle("localdns", model.status.running && model.status.inUse, model.setRunning).labelsHidden()
         }
-        Divider()
-        row("Send lookups through Tor", "Hides your address from the DNS provider. Slower.",
-            model.status.tor, model.setTor)
-        row("Block ads and trackers", blockingDetail, model.status.blockAds, model.setBlocking)
-        lists
+        Picker("View", selection: $model.tab) {
+            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden()
+        switch model.tab {
+        case .settings: settings
+        case .activity: ActivityView(model: model)
+        }
         if let problem = model.problem {
             Text(problem).font(.callout).foregroundStyle(.red).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    @ViewBuilder private var settings: some View {
+        row("Send lookups through Tor", "Hides your address from the DNS provider. Slower.",
+            model.status.tor, model.setTor)
+        row("Block ads and trackers", blockingDetail, model.status.blockAds, model.setBlocking)
+        lists
+        Divider()
+        memory
+    }
+
+    private var memory: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Remember answers for at least")
+                Text("Longer means fewer requests. If a site stops loading, forget the answers.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            VStack(alignment: .trailing) {
+                Picker("Remember", selection: Binding(get: { model.status.rememberSeconds }, set: model.setRemember)) {
+                    ForEach(rememberChoices, id: \.self) { Text(rememberName($0)).tag($0) }
+                }
+                .labelsHidden().fixedSize()
+                Button("Forget Everything…") { model.askedToForget = true }.disabled(!model.status.running)
+            }
+        }
+        .disabled(model.working != nil)
+        .confirmationDialog("Forget all remembered answers?", isPresented: $model.askedToForget) {
+            Button("Forget Everything", role: .destructive, action: model.forget)
+        } message: {
+            Text("This also clears the counts. Sites load a little slower until their answers are remembered again.")
+        }
+    }
+
+    private var rememberChoices: [Int] {
+        let usual = [1, 3600, 6 * 3600, 24 * 3600]
+        return usual.contains(model.status.rememberSeconds) ? usual : (usual + [model.status.rememberSeconds]).sorted()
+    }
+
+    private func rememberName(_ seconds: Int) -> String {
+        if seconds == 1 { return "as long as each site says" }
+        return Duration.seconds(seconds).formatted(.units(allowed: [.days, .hours, .minutes, .seconds], width: .wide))
     }
 
     private var lists: some View {
@@ -308,12 +414,124 @@ struct ContentView: View {
         guard model.status.running else { return "This Mac uses its normal DNS." }
         guard model.status.inUse else { return "Switch it on to use it." }
         guard let stats = model.status.stats else { return "" }
-        return "\(stats.queries.formatted()) lookups, \(Int(stats.hitRatePercent.rounded()))% from memory"
+        return "\(stats.queries.formatted()) questions, \(stats.sent.formatted()) requests sent out"
     }
 
     private var blockingDetail: String {
         guard model.status.blockAds, let stats = model.status.stats else { return "Uses the lists below." }
-        return "\(stats.blocked.formatted()) blocked so far."
+        return "\(stats.answers.blocked.formatted()) blocked so far."
+    }
+}
+
+struct ActivityView: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        if let stats = model.status.stats {
+            VStack(alignment: .leading, spacing: 14) {
+                summary(stats)
+                Divider()
+                names
+            }
+        } else {
+            Text("Nothing to show while localdns is off.").foregroundStyle(.secondary)
+        }
+    }
+
+    private func summary(_ stats: Stats) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Questions from this Mac since \(Date(timeIntervalSince1970: stats.since).formatted(date: .abbreviated, time: .shortened))")
+                .font(.subheadline.bold())
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
+                line("Answered from memory", stats.answers.fromMemory, of: stats.queries)
+                line("Blocked", stats.answers.blocked, of: stats.queries)
+                line("Answered by localdns itself", stats.answers.local, of: stats.queries)
+                line("Had to be looked up", stats.answers.asked, of: stats.queries)
+                if stats.answers.failed + stats.answers.refused > 0 {
+                    line("Failed or refused", stats.answers.failed + stats.answers.refused, of: stats.queries)
+                }
+                Divider()
+                line("All questions", stats.queries, of: 0).bold()
+            }
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Requests sent to the internet").bold()
+                    Text("With refreshes and retries in the background").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(stats.sent.formatted()).font(.title2.bold()).monospacedDigit()
+            }
+            .padding(10)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private func line(_ title: String, _ count: Int, of all: Int) -> some View {
+        GridRow {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading)
+            Text(count.formatted()).monospacedDigit().gridColumnAlignment(.trailing)
+            Text(all > 0 ? (Double(count) / Double(all)).formatted(.percent.precision(.fractionLength(0))) : "")
+                .monospacedDigit().foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+        }
+    }
+
+    @ViewBuilder private var names: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Count per website")
+                Text("The list shows what you do online. It is never saved, and other programs on this Mac can read it.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Toggle("Count per website", isOn: Binding(get: { model.status.recordNames }, set: model.setRecording))
+                .toggleStyle(.switch).labelsHidden().disabled(model.working != nil)
+        }
+        if let activity = model.status.activity {
+            if activity.sites.isEmpty {
+                Text("Nothing yet.").font(.callout).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        heading("Kind, guessed from the name")
+                        ForEach(activity.kinds, id: \.kind) { entry($0.kind, $0.questions, $0.sent) }
+                        heading("Website").padding(.top, 8)
+                        ForEach(activity.sites, id: \.site) { site in
+                            DisclosureGroup {
+                                ForEach(site.names, id: \.name) { name in
+                                    entry(name.name, name.questions, name.sent, note: name.blocked > 0 ? "Blocked" : name.kind)
+                                }
+                            } label: {
+                                entry(site.site, site.questions, site.sent)
+                            }
+                        }
+                    }
+                    .padding(.trailing, 14)
+                }
+                .frame(height: 260)
+            }
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            Text("Questions").frame(width: 70, alignment: .trailing)
+            Text("Sent out").frame(width: 60, alignment: .trailing)
+        }
+        .font(.caption.bold()).foregroundStyle(.secondary)
+    }
+
+    private func entry(_ title: String, _ questions: Int, _ sent: Int, note: String? = nil) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).lineLimit(1).truncationMode(.middle).help(title)
+                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer()
+            Text(questions.formatted()).monospacedDigit().frame(width: 70, alignment: .trailing)
+            Text(sent.formatted()).monospacedDigit().frame(width: 60, alignment: .trailing)
+        }
     }
 }
 
@@ -388,7 +606,7 @@ enum Main {
                 print("self-test OK")
             case "--status": // shows that the app understands the installed command
                 let status = try Status.parse(run(tool, ["status", "--json"]))
-                print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) lists=\(status.blockLists.count) queries=\(status.stats?.queries ?? -1)")
+                print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) lists=\(status.blockLists.count) remember=\(status.rememberSeconds) queries=\(status.stats?.queries ?? -1) sent=\(status.stats?.sent ?? -1) sites=\(status.activity?.sites.count ?? -1)")
             case "--icon":
                 NSApplication.shared.setActivationPolicy(.prohibited)
                 try savePicture(of: Icon(), to: arguments[2])
@@ -398,10 +616,26 @@ enum Main {
                 model.status = Status(
                     version: "0.0.0", running: true, inUse: true, tor: true, torReady: true, blockAds: true,
                     blockLists: ["https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "https://example.com/more.txt"],
-                    stats: Stats(queries: 12480, hitRatePercent: 71.4, blocked: 932, blockedDomains: 85524, tor: true, blockLists: [
-                        ListStats(source: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", domains: 85524),
-                        ListStats(source: "https://example.com/more.txt", domains: 0, error: "HTTP 404"),
-                    ]))
+                    rememberSeconds: 3600, recordNames: true,
+                    stats: Stats(
+                        since: 1_798_600_000, queries: 9812, sent: 1204,
+                        answers: Answers(fromMemory: 7340, asked: 1015, blocked: 1302, local: 143, failed: 12),
+                        blockLists: [
+                            ListStats(source: "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", domains: 85524),
+                            ListStats(source: "https://example.com/more.txt", domains: 0, error: "HTTP 404"),
+                        ]),
+                    activity: Activity(
+                        sites: [
+                            SiteActivity(site: "example.com", questions: 3120, fromMemory: 2900, blocked: 0, sent: 210, names: []),
+                            SiteActivity(site: "example.net", questions: 1204, fromMemory: 0, blocked: 1204, sent: 0, names: []),
+                        ],
+                        kinds: [
+                            KindActivity(kind: "Websites and other", questions: 5200, sent: 800),
+                            KindActivity(kind: "Ads and trackers", questions: 1302, sent: 0),
+                            KindActivity(kind: "Images", questions: 940, sent: 120),
+                            KindActivity(kind: "Fonts", questions: 410, sent: 12),
+                        ]))
+                if arguments.count > 3 { model.tab = .activity }
                 try savePicture(of: ContentView(model: model).background(Color(nsColor: .windowBackgroundColor)), to: arguments[2])
             default:
                 DesktopApp.main()

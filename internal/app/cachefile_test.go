@@ -54,8 +54,8 @@ func TestCacheSurvivesRestart(t *testing.T) {
 	moved.Store(true)
 	second := cacheFileServer(t, path, up)
 	runOnce(t, second, func() {
-		if second.restored != 2 {
-			t.Errorf("restored %d answers, want 2", second.restored)
+		if second.restored.Load() != 2 {
+			t.Errorf("restored %d answers, want 2", second.restored.Load())
 		}
 		wantA(t, query(t, second, "fresh.test.", dns.TypeA), "10.0.0.1")
 		if n := up.count("fresh.test."); n != 1 {
@@ -122,8 +122,8 @@ func TestDamagedCacheFileIsIgnored(t *testing.T) {
 		}
 		s := cacheFileServer(t, path, up)
 		runOnce(t, s, func() {
-			if s.restored != 0 {
-				t.Errorf("%s: restored %d", name, s.restored)
+			if s.restored.Load() != 0 {
+				t.Errorf("%s: restored %d", name, s.restored.Load())
 			}
 			wantA(t, query(t, s, "a.test.", dns.TypeA), "10.0.0.1")
 		})

@@ -189,14 +189,19 @@ func ask(addr, name string, qtype uint16) (*dns.Msg, time.Duration, error) {
 
 func fetchStats(cfg Config) (Stats, error) {
 	var st Stats
+	err := fetchJSON(cfg, "/stats", &st)
+	return st, err
+}
+
+func fetchJSON(cfg Config, path string, v any) error {
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
-	resp, err := client.Get("http://" + net.JoinHostPort(cfg.HTTP.Address, fmt.Sprint(cfg.HTTP.Port)) + "/stats")
+	resp, err := client.Get("http://" + net.JoinHostPort(cfg.HTTP.Address, fmt.Sprint(cfg.HTTP.Port)) + path)
 	if err != nil {
-		return st, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return st, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return st, json.NewDecoder(resp.Body).Decode(&st)
+	return json.NewDecoder(resp.Body).Decode(v)
 }

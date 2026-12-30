@@ -54,6 +54,11 @@ case "$TOR" in
   ask) if [ "$NEW_CONFIG" = yes ] && [ -t 0 ]; then sudo ./bin/localdns setup --config "$CONFIG" --from-installer; fi ;;
 esac
 
+# Older settings files follow each site's own, often very short, time limit.
+if ! grep -q '^remember:' "$CONFIG"; then
+  sudo ./bin/localdns remember 1h --config "$CONFIG" --from-installer
+fi
+
 USES_TOR=no
 if grep -q '^tor: true' "$CONFIG"; then USES_TOR=yes; fi
 if [ "$USES_TOR" = yes ] && grep -q socks5_proxy "$CONFIG"; then USES_TOR=own-proxy; fi

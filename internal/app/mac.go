@@ -214,6 +214,19 @@ func (m *Mac) portUser() string {
 	return ""
 }
 
+// Forget clears the cache of the running localdns and of macOS.
+func (m *Mac) Forget() error {
+	if !m.loaded() {
+		return errors.New("localdns is not running")
+	}
+	if out, err := m.run("launchctl", "kill", "SIGHUP", macService); err != nil {
+		return fmt.Errorf("launchctl kill: %s", out)
+	}
+	m.flush()
+	m.say("All remembered answers are forgotten")
+	return nil
+}
+
 func (m *Mac) flush() {
 	_, _ = m.run("dscacheutil", "-flushcache")
 	_, _ = m.run("killall", "-HUP", "mDNSResponder")
@@ -303,19 +316,23 @@ func (m *Mac) save(all map[string][]string) error {
 
 // Status is what the desktop app shows.
 type Status struct {
-	Version    string   `json:"version"`
-	Running    bool     `json:"running"`
-	InUse      bool     `json:"in_use"` // this computer asks localdns
-	Tor        bool     `json:"tor"`
-	TorReady   bool     `json:"tor_ready"` // something listens at the Tor address
-	BlockAds   bool     `json:"block_ads"`
-	BlockLists []string `json:"block_lists"`
-	Stats      *Stats   `json:"stats,omitempty"`
+	Version     string    `json:"version"`
+	Running     bool      `json:"running"`
+	InUse       bool      `json:"in_use"` // this computer asks localdns
+	Tor         bool      `json:"tor"`
+	TorReady    bool      `json:"tor_ready"` // something listens at the Tor address
+	BlockAds    bool      `json:"block_ads"`
+	BlockLists  []string  `json:"block_lists"`
+	Remember    int64     `json:"remember_seconds"`
+	RecordNames bool      `json:"record_names"`
+	Stats       *Stats    `json:"stats,omitempty"`
+	Activity    *Activity `json:"activity,omitempty"`
 }
 
 // GetStatus reads the settings in cfg and asks the running localdns, if any.
 func GetStatus(cfg Config) Status {
-	st := Status{Version: Version, Tor: cfg.Tor, BlockAds: cfg.BlockAds, BlockLists: cfg.BlockLists}
+	st := Status{Version: Version, Tor: cfg.Tor, BlockAds: cfg.BlockAds, BlockLists: cfg.BlockLists,
+		Remember: int64(cfg.Remember.Std().Seconds()), RecordNames: cfg.RecordNames}
 	proxy := cfg.Upstreams.SOCKS5Proxy
 	if proxy == "" {
 		proxy = DefaultTorProxy
@@ -330,6 +347,10 @@ func GetStatus(cfg Config) Status {
 	st.Running = true
 	if stats, err := fetchStats(cfg); err == nil {
 		st.Stats = &stats
+	}
+	var activity Activity
+	if cfg.RecordNames && fetchJSON(cfg, "/activity", &activity) == nil {
+		st.Activity = &activity
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,8 +39,12 @@ type Server struct {
 	blocker                      *blocker
 	forwards                     []forwardZone
 	cacheFile                    *cacheFile // nil when the cache is not kept
-	restored                     int
-	asksHome                     bool // an upstream is in the private network
+	restored                     atomic.Int64
+	tally                        tally
+	sent                         atomic.Uint64
+	since                        atomic.Int64 // when counting began
+	activity                     *activityLog // nil unless names are recorded
+	asksHome                     bool         // an upstream is in the private network
 	total, hits, misses, refused atomic.Uint64
 	upstreamFails                atomic.Uint64
 	upstreams                    []*upstream
@@ -74,7 +79,12 @@ func NewServer(cfg Config) (*Server, error) {
 	for _, u := range ups {
 		asksHome = asksHome || u.private()
 	}
-	return &Server{cfg: cfg, blocker: newBlocker(cfg), forwards: forwards, asksHome: asksHome, upstreams: ups, dialer: bootstrapDialer(cfg.Upstreams.Bootstrap), started: time.Now(), cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}, nil
+	s := &Server{cfg: cfg, blocker: newBlocker(cfg), forwards: forwards, asksHome: asksHome, upstreams: ups, dialer: bootstrapDialer(cfg.Upstreams.Bootstrap), started: time.Now(), cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}
+	s.since.Store(s.started.Unix())
+	if cfg.RecordNames {
+		s.activity = &activityLog{names: map[string]*Counts{}}
+	}
+	return s, nil
 }
 
 func (s *Server) Start(ctx context.Context) error {
@@ -143,9 +153,13 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/health", s.health)
 	mux.HandleFunc("/ready", s.readyz)
 	mux.HandleFunc("/stats", s.stats)
+	mux.HandleFunc("/activity", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(s.activity.report())
+	})
 	mux.Handle("/metrics", promhttp.Handler())
 	s.http = &http.Server{
-		Handler:           mux,
+		Handler:           localOnly(mux),
 		ReadHeaderTimeout: 2 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      5 * time.Second,
@@ -202,6 +216,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.ready.Store(true)
 	s.logger.Info("localdns started", "dns", addr, "http", httpAddr, "version", Version)
 	go s.warmUp(ctx)
+	go s.forgetOnSignal(ctx)
 	if s.cacheFile != nil {
 		go s.keepCacheFile(ctx)
 	}
@@ -228,6 +243,21 @@ func (s *Server) Start(ctx context.Context) error {
 		defer cancel()
 		_ = s.Shutdown(shutdownCtx)
 		return err
+	}
+}
+
+// forgetOnSignal clears the cache when asked with SIGHUP, without a restart.
+func (s *Server) forgetOnSignal(ctx context.Context) {
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, syscall.SIGHUP)
+	defer signal.Stop(hangup)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hangup:
+			s.forget()
+		}
 	}
 }
 
@@ -268,7 +298,25 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 	s.total.Add(1)
 	queries.Inc()
+	done := func(o outcome) {
+		s.tally[o].Add(1)
+		if o != wasRefused {
+			c := Counts{Questions: 1}
+			switch o {
+			case fromMemory:
+				c.FromMemory = 1
+			case wasBlocked:
+				c.Blocked = 1
+			}
+			s.activity.count(r.Question[0].Name, c)
+		}
+	}
 	fail := func(rcode int) {
+		if rcode == dns.RcodeServerFailure {
+			done(hasFailed)
+		} else {
+			done(wasRefused)
+		}
 		if rcode == dns.RcodeRefused {
 			s.refused.Add(1)
 		}
@@ -296,27 +344,36 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.lookupBudget())
 	defer cancel()
 	if local, ok := s.localRecord(ctx, r); ok {
+		done(answeredHere)
 		s.reply(w, r, local)
 		return
 	}
 	if special, ok := s.specialName(r); ok {
+		done(answeredHere)
 		s.reply(w, r, special)
 		return
 	}
 	blocked, allowed := s.blocker.verdict(r.Question[0].Name)
 	if blocked {
+		done(wasBlocked)
 		s.block(w, r)
 		return
 	}
-	msg, err := s.lookup(ctx, r.Question[0], wantsDNSSEC(r), r.CheckingDisabled)
+	msg, memory, err := s.lookupFrom(ctx, r.Question[0], wantsDNSSEC(r), r.CheckingDisabled)
 	if err != nil {
 		s.logger.Debug("lookup failed", "name", r.Question[0].Name, "error", err)
 		fail(dns.RcodeServerFailure)
 		return
 	}
 	if !allowed && s.hidesBlocked(msg) {
+		done(wasBlocked)
 		s.block(w, r)
 		return
+	}
+	if memory {
+		done(fromMemory)
+	} else {
+		done(askedUpstream)
 	}
 	s.reply(w, r, msg)
 }
@@ -373,7 +430,13 @@ func stripEDNS(msg *dns.Msg) {
 
 // lookup answers q without private addresses. The caller owns the result.
 func (s *Server) lookup(ctx context.Context, q dns.Question, do, cd bool) (*dns.Msg, error) {
-	msg, err := s.lookupRaw(ctx, q, do, cd)
+	msg, _, err := s.lookupFrom(ctx, q, do, cd)
+	return msg, err
+}
+
+// lookupFrom also says whether the answer was in memory.
+func (s *Server) lookupFrom(ctx context.Context, q dns.Question, do, cd bool) (*dns.Msg, bool, error) {
+	msg, memory, err := s.lookupRaw(ctx, q, do, cd)
 	// Checked on every answer and not only on new ones, so that a changed
 	// rebind.allow takes effect at once and Redis is not trusted either.
 	if err == nil && s.stripPrivate(q.Name, msg) {
@@ -381,10 +444,10 @@ func (s *Server) lookup(ctx context.Context, q dns.Question, do, cd bool) (*dns.
 		s.logger.Warn("removed a private address from a public name", "name", q.Name,
 			"hint", "if you trust this domain, add it to rebind.allow")
 	}
-	return msg, err
+	return msg, memory, err
 }
 
-func (s *Server) lookupRaw(ctx context.Context, q dns.Question, do, cd bool) (*dns.Msg, error) {
+func (s *Server) lookupRaw(ctx context.Context, q dns.Question, do, cd bool) (msg *dns.Msg, memory bool, err error) {
 	key := cacheKey(q, do, cd)
 	if msg, stale, source := s.cache.Get(ctx, key); msg != nil {
 		s.hits.Add(1)
@@ -392,7 +455,7 @@ func (s *Server) lookupRaw(ctx context.Context, q dns.Question, do, cd bool) (*d
 		if stale {
 			go s.refresh(key, q, do, cd)
 		}
-		return msg, nil
+		return msg, true, nil
 	}
 	s.misses.Add(1)
 	cacheMisses.Inc()
@@ -403,7 +466,7 @@ func (s *Server) lookupRaw(ctx context.Context, q dns.Question, do, cd bool) (*d
 		if msg := s.cache.GetExpired(ctx, key); msg != nil {
 			s.rescued.Add(1)
 			go s.refresh(key, q, do, cd)
-			return msg, nil
+			return msg, true, nil
 		}
 	}
 
@@ -412,11 +475,11 @@ func (s *Server) lookupRaw(ctx context.Context, q dns.Question, do, cd bool) (*d
 		// The lookup may have used up ctx, but the cache is still there.
 		if msg := s.cache.GetExpired(context.WithoutCancel(ctx), key); msg != nil {
 			s.rescued.Add(1)
-			return msg, nil
+			return msg, true, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
-	return v.(*dns.Msg).Copy(), nil
+	return v.(*dns.Msg).Copy(), false, nil
 }
 
 func (s *Server) refresh(key string, q dns.Question, do, cd bool) {
@@ -566,7 +629,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 type Stats struct {
 	Version          string          `json:"version"`
 	UptimeSeconds    int64           `json:"uptime_seconds"`
+	Since            int64           `json:"since"` // Unix time
 	Queries          uint64          `json:"queries"`
+	Answers          Tally           `json:"answers"`
+	Sent             uint64          `json:"sent"` // requests to DNS providers, with refreshes and retries
 	CacheHits        uint64          `json:"cache_hits"`
 	CacheMisses      uint64          `json:"cache_misses"`
 	HitRatePercent   float64         `json:"hit_rate_percent"`
@@ -588,7 +654,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Version: Version, UptimeSeconds: int64(time.Since(s.started).Seconds()),
 		Queries: s.total.Load(), CacheHits: s.hits.Load(), CacheMisses: s.misses.Load(),
 		Refused: s.refused.Load(), UpstreamFailures: s.upstreamFails.Load(),
-		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), BlockLists: *s.blocker.lists.Load(), OldAnswersUsed: s.rescued.Load(), Restored: s.restored,
+		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), BlockLists: *s.blocker.lists.Load(), OldAnswersUsed: s.rescued.Load(), Restored: int(s.restored.Load()), Since: s.since.Load(), Answers: s.tally.report(), Sent: s.sent.Load(),
 		RebindsBlocked: s.rebinds.Load(), RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor,
 	}
 	if n := st.CacheHits + st.CacheMisses; n > 0 {

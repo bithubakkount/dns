@@ -23,12 +23,16 @@ Usage:
   localdns block on|off     block ads and trackers, or do not
   localdns lists            show the block lists
   localdns lists add|remove <https address or file>
+  localdns remember <time>  keep answers at least this long, such as 1h
+  localdns activity         show how lookups were answered
+  localdns activity on|off  also count them per website, or do not
   localdns status [--json]  show whether it runs and how it is set up
 
 On macOS, once installed (with sudo):
   localdns start [service]  start it and use it, for example for "Wi-Fi"
   localdns stop             go back to the previous DNS servers and stop it
   localdns restart          apply changed settings
+  localdns forget           clear all remembered answers
 
 Flags:
 `
@@ -37,7 +41,7 @@ func main() {
 	args, command := os.Args[1:], "run"
 	if len(args) > 0 {
 		switch args[0] {
-		case "run", "doctor", "setup", "tor", "block", "lists", "status", "start", "stop", "restart":
+		case "run", "doctor", "setup", "tor", "block", "lists", "status", "start", "stop", "restart", "remember", "activity", "forget":
 			command, args = args[0], args[1:]
 		}
 	}
@@ -56,6 +60,16 @@ func main() {
 			exit(2, "usage: localdns lists [add|remove <https address or file>]")
 		}
 		choice, operand, args = args[0], args[1], args[2:]
+	case command == "remember":
+		if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+			exit(2, "usage: localdns remember <time, such as 1h>")
+		}
+		choice, operand, args = "set", args[0], args[1:]
+	case command == "activity" && len(args) > 0 && !strings.HasPrefix(args[0], "-"):
+		if args[0] != "on" && args[0] != "off" {
+			exit(2, "usage: localdns activity [on|off]")
+		}
+		choice, args = args[0], args[1:]
 	case command == "start" && len(args) > 0 && !strings.HasPrefix(args[0], "-"):
 		operand, args = args[0], args[1:]
 	}
@@ -107,6 +121,14 @@ func main() {
 			if err = change(path, operand); err == nil {
 				fmt.Printf("Saved in %s\n", path)
 			}
+		case "remember":
+			if err = app.SetRemember(path, operand); err == nil {
+				fmt.Printf("Saved in %s: answers are kept for at least %s\n", path, operand)
+			}
+		case "activity":
+			if err = app.SetSwitch(path, "record_names", choice == "on"); err == nil {
+				fmt.Printf("Saved in %s: counting per website is %s\n", path, choice)
+			}
 		case "block":
 			err = app.ChooseBlocking(os.Stdout, path, choice == "on")
 		}
@@ -149,7 +171,10 @@ func main() {
 	case "status":
 		app.PrintStatus(os.Stdout, app.GetStatus(cfg), *asJSON)
 		return
-	case "start", "stop", "restart":
+	case "activity":
+		app.PrintActivity(os.Stdout, app.GetStatus(cfg))
+		return
+	case "start", "stop", "restart", "forget":
 		mac, err := app.NewMac(os.Stdout)
 		if err != nil {
 			exit(1, "%v", err)
@@ -164,6 +189,8 @@ func main() {
 			err = mac.Stop(cfg)
 		case "restart":
 			err = mac.Restart(cfg)
+		case "forget":
+			err = mac.Forget()
 		}
 		if err != nil {
 			exit(1, "%v", err)
