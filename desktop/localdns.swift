@@ -155,14 +155,13 @@ final class Model: ObservableObject {
         guard let brew, isTorInstalled() else {
             throw Failure(message: "Tor is not installed. Paste this into Terminal, then try again:\nbrew install tor")
         }
-        try await Task.detached {
-            _ = try run(brew, ["services", "start", "tor"])
-            for _ in 0..<20 {
-                if (try? run("/usr/bin/nc", ["-z", "127.0.0.1", "9050"])) != nil { return }
-                Thread.sleep(forTimeInterval: 0.5)
-            }
-            throw Failure(message: "Tor was started but does not answer.")
-        }.value
+        _ = try await Task.detached { try run(brew, ["services", "start", "tor"]) }.value
+        for _ in 0..<20 {
+            let answers = await Task.detached { (try? run("/usr/bin/nc", ["-z", "127.0.0.1", "9050"])) != nil }.value
+            if answers { return }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        throw Failure(message: "Tor was started but does not answer.")
     }
 
     func setRunning(_ on: Bool) {
@@ -339,10 +338,10 @@ struct Icon: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 185, style: .continuous)
-                .fill(LinearGradient(colors: [Color(red: 0.16, green: 0.45, blue: 0.95), Color(red: 0.05, green: 0.2, blue: 0.55)],
+                .fill(LinearGradient(colors: [Color(red: 0.13, green: 0.62, blue: 0.5), Color(red: 0.03, green: 0.33, blue: 0.3)],
                                      startPoint: .top, endPoint: .bottom))
                 .frame(width: 824, height: 824)
-            Image(systemName: "bolt.horizontal.circle.fill").font(.system(size: 480)).foregroundStyle(.white)
+            Image(systemName: "signpost.right.fill").font(.system(size: 460)).foregroundStyle(.white)
         }
         .frame(width: 1024, height: 1024)
     }
