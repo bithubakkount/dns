@@ -60,7 +60,7 @@ func SetTor(path string, on bool) error {
 }
 
 // Setup asks how lookups should be sent and saves the answer.
-func Setup(in io.Reader, out io.Writer, path string) error {
+func Setup(in io.Reader, out io.Writer, path string, hints bool) error {
 	cfg := Config{}
 	if _, err := os.Stat(path); err == nil {
 		if cfg, err = LoadConfig(path); err != nil {
@@ -89,12 +89,12 @@ func Setup(in io.Reader, out io.Writer, path string) error {
 		if choice != "1" && choice != "2" {
 			continue
 		}
-		return ChooseTor(out, path, choice == "2")
+		return ChooseTor(out, path, choice == "2", hints)
 	}
 }
 
-// ChooseTor saves the choice and says what is left to do.
-func ChooseTor(out io.Writer, path string, on bool) error {
+// ChooseTor saves the choice and, with hints, says what is left to do.
+func ChooseTor(out io.Writer, path string, on, hints bool) error {
 	if err := SetTor(path, on); err != nil {
 		return err
 	}
@@ -107,6 +107,9 @@ func ChooseTor(out io.Writer, path string, on bool) error {
 		return err
 	}
 	fmt.Fprintf(out, "Saved in %s: lookups go through Tor.\n", path)
+	if !hints {
+		return nil
+	}
 	if conn, err := net.DialTimeout("tcp", cfg.Upstreams.SOCKS5Proxy, time.Second); err == nil {
 		_ = conn.Close()
 	} else {

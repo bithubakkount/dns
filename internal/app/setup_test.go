@@ -87,14 +87,18 @@ func TestSetupQuestion(t *testing.T) {
 		tor   bool
 	}{{"2\n", true}, {"\n", true}, {"maybe\n1\n", false}, {"\n", false}} {
 		var out bytes.Buffer
-		if err := Setup(strings.NewReader(tc.input), &out, p); err != nil {
+		if err := Setup(strings.NewReader(tc.input), &out, p, true); err != nil {
 			t.Fatal(err)
 		}
 		if c, err := LoadConfig(p); err != nil || c.Tor != tc.tor {
 			t.Errorf("after %q: tor=%v, want %v (%v)", tc.input, c.Tor, tc.tor, err)
 		}
 	}
-	if err := Setup(strings.NewReader(""), &bytes.Buffer{}, p); err == nil {
+	var out bytes.Buffer
+	if err := Setup(strings.NewReader("2\n"), &out, p, false); err != nil || strings.Contains(out.String(), "brew") {
+		t.Errorf("the installer starts Tor itself, but the user is told to: %v\n%s", err, out.String())
+	}
+	if err := Setup(strings.NewReader(""), &bytes.Buffer{}, p, true); err == nil {
 		t.Error("no answer was taken as an answer")
 	}
 }
