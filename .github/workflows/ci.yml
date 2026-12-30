@@ -71,6 +71,11 @@ jobs:
       - run: curl -fsS -o /dev/null https://example.com
       - name: Updating an installed copy works too
         run: sh scripts/install-macos.sh
+      - name: Switching to Tor installs and starts it (needs the public Tor network)
+        continue-on-error: true
+        run: |
+          sh scripts/install-macos.sh --tor
+          curl -fsS http://127.0.0.1:8053/stats | grep '"tor": true'
       - name: Uninstalling leaves working DNS
         run: |
           sh scripts/uninstall.sh
