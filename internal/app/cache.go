@@ -21,6 +21,10 @@ type cacheEntry struct {
 	StoredAt  time.Time `json:"stored_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 	StaleAt   time.Time `json:"stale_at"`
+
+	// restored marks an entry from before a restart. Expired does not mean
+	// wrong, so it is used at once, however old, and refreshed meanwhile.
+	restored bool
 }
 
 type memItem struct {
@@ -47,6 +51,7 @@ type Cache struct {
 	redis          *redis.Client // nil when no Redis is configured
 	redisTimeout   time.Duration
 	redisDownUntil atomic.Int64
+	changes        atomic.Uint64
 	writes         sync.WaitGroup
 }
 
@@ -171,6 +176,9 @@ func (c *Cache) get(ctx context.Context, k string, grace time.Duration) (msg *dn
 	}
 	c.mu.Unlock()
 	if ok {
+		if e.restored {
+			grace = c.keepTTL
+		}
 		if m, stale := e.decode(now, grace); m != nil {
 			return m, stale, "memory"
 		}
@@ -190,7 +198,9 @@ func (c *Cache) get(ctx context.Context, k string, grace time.Duration) (msg *dn
 	if json.Unmarshal(b, &e) != nil {
 		return nil, false, ""
 	}
-	m, stale := e.decode(now, grace)
+	// Not in memory but in Redis: this is the first use since a restart.
+	e.restored = true
+	m, stale := e.decode(now, c.keepTTL)
 	if m == nil {
 		return nil, false, ""
 	}
@@ -233,6 +243,7 @@ func (c *Cache) Set(k string, msg *dns.Msg) {
 func (c *Cache) putMemory(k string, e cacheEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.changes.Add(1)
 	if el, ok := c.mem[k]; ok {
 		el.Value = memItem{key: k, val: e}
 		c.lru.MoveToFront(el)

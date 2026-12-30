@@ -120,6 +120,9 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 			fail("see the log", "asking again took %s and did not use the cache", ms(warm))
 		default:
 			ok("asking again took %s, from the cache", ms(warm))
+			if after.Restored > 0 {
+				ok("%d answers were remembered from before the last restart", after.Restored)
+			}
 			if after.RunningAsRoot {
 				note("it is running as root; remove \"user: root\" from the config")
 			}

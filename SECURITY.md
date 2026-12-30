@@ -29,3 +29,5 @@ reproduce it. Only the latest release gets fixes.
 - **Other programs on this computer.** They can query the resolver and read
   `/stats` and `/metrics`. If you use Redis without a password, they can also
   change cached answers; localdns logs a warning.
+- **Someone with root on this computer.** They can read the saved cache, which shows
+  which sites were visited. Turn it off with `cache.file: none`.

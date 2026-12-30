@@ -37,6 +37,8 @@ type Server struct {
 	rebinds, blocked, rescued    atomic.Uint64
 	blocker                      *blocker
 	forwards                     []forwardZone
+	cacheFile                    *cacheFile // nil when the cache is not kept
+	restored                     int
 	asksHome                     bool // an upstream is in the private network
 	total, hits, misses, refused atomic.Uint64
 	upstreamFails                atomic.Uint64
@@ -109,6 +111,7 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("bind HTTP %s: %w%s", httpAddr, err, bindHint(err))
 	}
 
+	s.openCacheFile() // needs root, like the ports
 	dropped, err := dropPrivileges(s.cfg.User)
 	if err != nil {
 		_ = httpListener.Close()
@@ -199,6 +202,9 @@ func (s *Server) Start(ctx context.Context) error {
 	s.ready.Store(true)
 	s.logger.Info("localdns started", "dns", addr, "http", httpAddr, "version", Version)
 	go s.warmUp(ctx)
+	if s.cacheFile != nil {
+		go s.keepCacheFile(ctx)
+	}
 	if s.cfg.BlockAds {
 		go s.keepBlockLists(ctx)
 	}
@@ -245,6 +251,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			}
 		}
 		s.wg.Wait()
+		if s.cacheFile != nil {
+			s.saveCache()
+			if err := s.cacheFile.close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
 		if err := s.cache.Close(); err != nil {
 			errs = append(errs, err)
 		}
@@ -565,6 +577,7 @@ type Stats struct {
 	BlockedDomains   int             `json:"blocked_domains"`
 	BlockLists       []ListStats     `json:"block_lists"`
 	OldAnswersUsed   uint64          `json:"old_answers_used"`
+	Restored         int             `json:"restored"` // answers remembered from before the restart
 	RunningAsRoot    bool            `json:"running_as_root"`
 	Tor              bool            `json:"tor"`
 	Upstreams        []UpstreamStats `json:"upstreams"`
@@ -575,7 +588,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Version: Version, UptimeSeconds: int64(time.Since(s.started).Seconds()),
 		Queries: s.total.Load(), CacheHits: s.hits.Load(), CacheMisses: s.misses.Load(),
 		Refused: s.refused.Load(), UpstreamFailures: s.upstreamFails.Load(),
-		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), BlockLists: *s.blocker.lists.Load(), OldAnswersUsed: s.rescued.Load(),
+		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), BlockLists: *s.blocker.lists.Load(), OldAnswersUsed: s.rescued.Load(), Restored: s.restored,
 		RebindsBlocked: s.rebinds.Load(), RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor,
 	}
 	if n := st.CacheHits + st.CacheMisses; n > 0 {

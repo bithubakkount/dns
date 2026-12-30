@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -64,10 +65,12 @@ type Config struct {
 		Timeout  Duration `yaml:"timeout"`
 	} `yaml:"redis"`
 	Cache struct {
-		MaxEntries int      `yaml:"max_entries"`
-		MaxTTL     Duration `yaml:"max_ttl"`
-		MinTTL     Duration `yaml:"min_ttl"`
-		StaleTTL   Duration `yaml:"stale_ttl"`
+		MaxEntries int `yaml:"max_entries"`
+		// File keeps the cache across restarts. "none" turns that off.
+		File     string   `yaml:"file"`
+		MaxTTL   Duration `yaml:"max_ttl"`
+		MinTTL   Duration `yaml:"min_ttl"`
+		StaleTTL Duration `yaml:"stale_ttl"`
 		// StaleIfError is how long after its expiry an answer may still be
 		// used when no upstream can be reached.
 		StaleIfError Duration `yaml:"stale_if_error"`
@@ -169,6 +172,7 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.HTTP.Port, 8053)
 	setDefault(&c.Redis.Timeout, Duration(100*time.Millisecond))
 	setDefault(&c.Cache.MaxEntries, 20000)
+	setDefault(&c.Cache.File, defaultCacheFile())
 	setDefault(&c.Cache.MaxTTL, Duration(24*time.Hour))
 	setDefault(&c.Cache.MinTTL, Duration(time.Second))
 	setDefault(&c.Cache.StaleTTL, Duration(30*time.Second))
@@ -252,6 +256,9 @@ func (c *Config) validate() error {
 		if d < 0 {
 			return fmt.Errorf("%s must not be negative", name)
 		}
+	}
+	if c.Cache.File != "none" && !filepath.IsAbs(c.Cache.File) {
+		return fmt.Errorf("cache.file: %q must be a full path, or none", c.Cache.File)
 	}
 	if c.Cache.MinTTL > c.Cache.MaxTTL {
 		return errors.New("cache.min_ttl must not be larger than cache.max_ttl")

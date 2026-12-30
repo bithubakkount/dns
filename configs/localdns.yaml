@@ -34,6 +34,9 @@ upstreams:
 
 cache:
   max_entries: 20000
+  # Keeps the cache across restarts. Only root can read it, because it shows
+  # which sites were visited. "none" turns it off.
+  # file: /var/db/localdns/cache
   min_ttl: 1s
   max_ttl: 24h
   stale_ttl: 30s       # serve an expired answer this long while refreshing it
@@ -50,7 +53,7 @@ cache:
 #   corp.example: [10.0.0.1]
 #   lan: [192.168.1.1]
 
-# Optional: keeps the cache across restarts.
+# Optional: also keep the cache in Redis, for example to share it.
 # Whoever can write to Redis can redirect any site, so set a password. A server
 # on another machine is only accepted with a password and tls: true.
 # redis:

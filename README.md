@@ -6,7 +6,7 @@ A small DNS resolver that runs on your own computer. It remembers answers, so
 repeated lookups take well under a millisecond, and it encrypts the lookups that
 do go out. Made for macOS, and also runs on Linux.
 
-- Memory cache, with optional Redis to keep it across restarts
+- A cache that survives restarts
 - Serves a just-expired answer immediately while refreshing it
 - DNS over HTTPS (default), DNS over TLS, TCP or UDP, with failover
 - Blocks ads and trackers, if you want it to
@@ -170,9 +170,21 @@ sudo localdns setup        # asks; or: sudo localdns tor on
 Then restart as above. Go back with `sudo localdns tor off`. To try it for one
 run only, use `--tor`. If Tor is down, lookups fail; they never go out directly.
 
+### The cache after a restart
+
+localdns answers from memory. Every five minutes, and when it stops, it saves a
+copy to `/var/db/localdns/cache` (on Linux `/var/cache/localdns/cache`) and reads
+that at the next start. A saved answer is used at once for up to a day
+(`cache.stale_if_error`), even if it has expired, and refreshed in the background.
+In the rare case that a site has moved in between, reload the page.
+
+The file shows which sites were visited, so only root can read it. Turn it off
+with `cache.file: none`. To forget everything:
+`sudo localdns stop && sudo rm /var/db/localdns/cache && sudo localdns start`.
+
 ### Redis
 
-Only useful to keep the cache across restarts.
+One computer does not need Redis. It is useful to share a cache between several.
 
 ```yaml
 redis:
@@ -211,7 +223,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 - New: ad and tracker blocking; `forward` for a VPN or router; old answers are
   used for up to 24 hours when no server can be reached; private names stay
   private; Firefox is told to use localdns unless you chose otherwise in it.
-- Redis is optional and off by default, and an outage no longer breaks lookups.
+- The cache survives restarts without Redis. Redis is optional, and an outage no
+  longer breaks lookups.
 - New: `localdns doctor`, `/stats`, `--port`, certificate names per DoT server.
 - The default HTTP port is 8053 instead of 8080.
 - Unknown or invalid settings are now errors.

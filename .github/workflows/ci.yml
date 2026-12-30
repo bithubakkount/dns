@@ -111,6 +111,12 @@ jobs:
           "$app" --status | tee /dev/stderr | grep 'running=true in_use=true tor=false block_ads=false lists=1'
           codesign --verify /Applications/localdns.app
           open /Applications/localdns.app && sleep 5 && pgrep localdns-app
+      - name: Restarting keeps the cache
+        run: |
+          dig +short example.org | grep .
+          sudo localdns restart
+          curl -fsS http://127.0.0.1:8053/stats | tee /dev/stderr | grep -E '"restored": [1-9]'
+          sudo stat -f '%Su %Lp' /var/db/localdns/cache | grep 'root 600'
       - name: Stop, change the settings, start again, as the app does
         run: |
           sudo localdns stop

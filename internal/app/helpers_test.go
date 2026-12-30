@@ -151,7 +151,9 @@ logging: {level: error}
 user: root # the tests themselves must not give up root
 rebind: {allow: [test]} # the fake upstreams use private addresses
 upstreams: {timeout: 300ms, servers: ["%s"]}
-%s`, port, httpPort, strings.Join(servers, `","`), extra)))
+%s`, port, httpPort, strings.Join(servers, `","`), extra)), func(c *Config) {
+		setDefault(&c.Cache.File, "none") // tests must not touch the real one
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
