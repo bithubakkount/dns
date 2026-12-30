@@ -3,15 +3,105 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1" # weekly, to notice new vulnerabilities
+
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:8
+        ports: ["6379:6379"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version-file: go.mod
-      - run: gofmt -l cmd internal | tee /dev/stderr | (! read)
+          go-version: stable # go.mod only names the oldest version that works
+      - run: test -z "$(gofmt -l cmd internal)"
       - run: go vet ./...
-      - run: go test -race ./...
-      - run: CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./cmd/localdns
+      - run: go test -race -cover ./...
+        env:
+          LOCALDNS_TEST_REDIS: 127.0.0.1:6379
+      - run: go test ./internal/app -run xxx -fuzz FuzzDNSInput -fuzztime 30s
+      - run: sh scripts/test-scripts.sh
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+      - run: go test ./...
+      - run: make build && ./bin/localdns --check-config
+
+  # The real thing: port 53, real upstreams, and the machine itself using it.
+  end-to-end:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+      - run: make build
+      - name: Start localdns and point the machine at it
+        run: |
+          sudo ./bin/localdns &
+          sleep 3
+          ps -eo user:20,args | grep '[b]in/localdns$' | grep '^nobody' # gave up root
+          sudo rm -f /etc/resolv.conf
+          echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
+      - run: ./bin/localdns doctor
+      - run: curl -fsS -o /dev/null https://example.com
+
+  # Installs it on a real Mac the way the README says, uses it, and removes it.
+  end-to-end-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+      - run: sh scripts/install-macos.sh --no-tor
+      - run: ps -axo user,command | grep '[P]rivilegedHelperTools/localdns' | grep '^nobody'
+      - run: curl -fsS -o /dev/null https://example.com
+      - name: Updating an installed copy works too
+        run: sh scripts/install-macos.sh
+      - name: Uninstalling leaves working DNS
+        run: |
+          sh scripts/uninstall.sh
+          sleep 2
+          test ! -e /Library/PrivilegedHelperTools/localdns
+          curl -fsS -o /dev/null https://example.org
+      - if: failure()
+        run: sudo cat /var/log/localdns.log; scutil --dns | head -20
+
+  # Depends on the public Tor network, so a failure here does not fail the run.
+  tor:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+      - run: sudo apt-get update && sudo apt-get install -y tor && sudo systemctl start tor
+      - run: make build && sleep 30
+      - run: |
+          ./bin/localdns --tor --port 5300 &
+          sleep 15
+          dig +time=15 @127.0.0.1 -p 5300 example.com | grep "status: NOERROR"
+          curl -fsS http://127.0.0.1:8053/stats | tee /dev/stderr | grep '"tor": true'
+
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+      - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

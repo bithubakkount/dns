@@ -1,21 +1,20 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -24,24 +23,30 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "0.3.4"
+var Version = "0.4.0"
 
 type Server struct {
-	cfg                                Config
-	cache                              *Cache
-	logger                             *slog.Logger
-	udp, tcp                           *dns.Server
-	http                               *http.Server
-	group                              singleflight.Group
-	limiter                            *rate.Limiter
-	clientLimiter                      *clientLimiter
-	total, hits, misses, upstreamFails atomic.Uint64
-	wg                                 sync.WaitGroup
-	shutdownOnce                       sync.Once
-	shutdownErr                        error
-	ready                              atomic.Bool
-	dohOnce                            sync.Once
-	dohHTTP                            *http.Client
+	cfg                          Config
+	cache                        *Cache
+	logger                       *slog.Logger
+	udp, tcp                     *dns.Server
+	http                         *http.Server
+	group                        singleflight.Group
+	limiter                      *rate.Limiter
+	clientLimiter                *clientLimiter
+	rebinds                      atomic.Uint64
+	total, hits, misses, refused atomic.Uint64
+	upstreamFails                atomic.Uint64
+	upstreams                    []*upstream
+	dialer                       *net.Dialer
+	tlsRoots                     *x509.CertPool // nil means the system roots
+	started                      time.Time
+	wg                           sync.WaitGroup
+	shutdownOnce                 sync.Once
+	shutdownErr                  error
+	ready                        atomic.Bool
+	dohOnce                      sync.Once
+	dohHTTP                      *http.Client
 }
 
 func NewServer(cfg Config) (*Server, error) {
@@ -52,7 +57,11 @@ func NewServer(cfg Config) (*Server, error) {
 	} else {
 		h = slog.NewJSONHandler(os.Stderr, opts)
 	}
-	return &Server{cfg: cfg, cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}, nil
+	ups, err := parseUpstreams(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{cfg: cfg, upstreams: ups, dialer: bootstrapDialer(cfg.Upstreams.Bootstrap), started: time.Now(), cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}, nil
 }
 
 func (s *Server) Start(ctx context.Context) error {
@@ -68,7 +77,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	udpConn, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
-		return fmt.Errorf("bind DNS UDP %s: %w", addr, err)
+		return fmt.Errorf("bind DNS UDP %s: %w%s", addr, err, bindHint(err))
 	}
 
 	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
@@ -79,18 +88,35 @@ func (s *Server) Start(ctx context.Context) error {
 	tcpConn, err := net.ListenTCP("tcp", tcpAddr)
 	if err != nil {
 		_ = udpConn.Close()
-		return fmt.Errorf("bind DNS TCP %s: %w", addr, err)
+		return fmt.Errorf("bind DNS TCP %s: %w%s", addr, err, bindHint(err))
 	}
 
 	httpListener, err := net.Listen("tcp", httpAddr)
 	if err != nil {
 		_ = tcpConn.Close()
 		_ = udpConn.Close()
-		return fmt.Errorf("bind HTTP %s: %w", httpAddr, err)
+		return fmt.Errorf("bind HTTP %s: %w%s", httpAddr, err, bindHint(err))
+	}
+
+	dropped, err := dropPrivileges(s.cfg.User)
+	if err != nil {
+		_ = httpListener.Close()
+		_ = tcpConn.Close()
+		_ = udpConn.Close()
+		return fmt.Errorf("give up root and become %q: %w", s.cfg.User, err)
+	}
+	if dropped {
+		s.logger.Info("gave up root", "user", s.cfg.User)
+	} else if syscall.Geteuid() == 0 {
+		s.logger.Warn("running as root, because the configuration says user: root")
+	}
+	if s.cache.RedisEnabled() && s.cfg.Redis.Password == "" {
+		s.logger.Warn("redis has no password, so any program on this computer can change cached answers")
 	}
 
 	s.udp = &dns.Server{
 		PacketConn: udpConn,
+		UDPSize:    maxUDPSize,
 		Handler:    dns.HandlerFunc(s.handleDNS),
 	}
 	s.tcp = &dns.Server{
@@ -102,6 +128,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/live", s.live)
 	mux.HandleFunc("/health", s.health)
 	mux.HandleFunc("/ready", s.readyz)
+	mux.HandleFunc("/stats", s.stats)
 	mux.Handle("/metrics", promhttp.Handler())
 	s.http = &http.Server{
 		Handler:           mux,
@@ -159,7 +186,8 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 
 	s.ready.Store(true)
-	s.logger.Info("localdns started", "dns", addr, "http", httpAddr)
+	s.logger.Info("localdns started", "dns", addr, "http", httpAddr, "version", Version)
+	go s.warmUp(ctx)
 
 	select {
 	case <-ctx.Done():
@@ -214,80 +242,134 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 	s.total.Add(1)
 	queries.Inc()
-	if len(r.Question) == 0 {
-		m := new(dns.Msg)
-		m.SetRcode(r, dns.RcodeFormatError)
-		_ = w.WriteMsg(m)
-		return
+	fail := func(rcode int) {
+		if rcode == dns.RcodeRefused {
+			s.refused.Add(1)
+		}
+		s.reply(w, r, new(dns.Msg).SetRcode(r, rcode))
 	}
 	host, _, _ := net.SplitHostPort(w.RemoteAddr().String())
 	if !allowedIP(net.ParseIP(host), s.cfg.ACL.Allow) {
-		m := new(dns.Msg)
-		m.SetRcode(r, dns.RcodeRefused)
-		_ = w.WriteMsg(m)
+		fail(dns.RcodeRefused)
 		return
 	}
 	if !s.limiter.Allow() || !s.clientLimiter.Allow(w.RemoteAddr()) {
-		m := new(dns.Msg)
-		m.SetRcode(r, dns.RcodeRefused)
-		_ = w.WriteMsg(m)
+		s.logger.Debug("rate limited", "client", host)
+		fail(dns.RcodeRefused)
+		return
+	}
+	if len(r.Question) != 1 {
+		fail(dns.RcodeFormatError)
+		return
+	}
+	if r.Opcode != dns.OpcodeQuery || r.Question[0].Qclass != dns.ClassINET {
+		fail(dns.RcodeNotImplemented)
 		return
 	}
 
-	q := r.Question[0]
-	if local, ok := s.localRecord(r); ok {
-		_ = w.WriteMsg(local)
-		return
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.Upstreams.Timeout.Std()*time.Duration(s.cfg.Upstreams.Attempts))
+	ctx, cancel := context.WithTimeout(context.Background(), s.lookupBudget())
 	defer cancel()
-	if msg, ok, stale := s.cache.Get(ctx, &q); ok {
-		s.hits.Add(1)
-		cacheHits.WithLabelValues("cache", fmt.Sprint(stale)).Inc()
-		msg.Id = r.Id
-		msg.RecursionDesired = r.RecursionDesired
-		msg.RecursionAvailable = true
-		if stale {
-			go s.refresh(q)
-		}
-		_ = w.WriteMsg(msg)
+	if local, ok := s.localRecord(ctx, r); ok {
+		s.reply(w, r, local)
 		return
+	}
+	msg, err := s.lookup(ctx, r.Question[0], wantsDNSSEC(r), r.CheckingDisabled)
+	if err != nil {
+		s.logger.Debug("lookup failed", "name", r.Question[0].Name, "error", err)
+		fail(dns.RcodeServerFailure)
+		return
+	}
+	s.reply(w, r, msg)
+}
+
+func wantsDNSSEC(r *dns.Msg) bool {
+	opt := r.IsEdns0()
+	return opt != nil && opt.Do()
+}
+
+// reply adapts msg, which it may modify, to the client that sent r.
+func (s *Server) reply(w dns.ResponseWriter, r, msg *dns.Msg) {
+	msg.Id = r.Id
+	msg.Response = true
+	msg.Opcode = r.Opcode
+	msg.RecursionDesired = r.RecursionDesired
+	msg.RecursionAvailable = true
+	msg.CheckingDisabled = r.CheckingDisabled
+	// Echo the client's own question. Clients that randomize letter case
+	// reject an answer whose case differs from what they sent.
+	msg.Question = r.Question
+
+	stripEDNS(msg)
+	size := dns.MinMsgSize
+	if opt := r.IsEdns0(); opt != nil {
+		size = min(max(size, int(opt.UDPSize())), maxUDPSize)
+		msg.SetEdns0(maxUDPSize, opt.Do())
+	}
+	if w.RemoteAddr().Network() != "udp" {
+		size = dns.MaxMsgSize
+	}
+	// Answers that do not fit are cut and marked, so the client retries on TCP.
+	msg.Truncate(size)
+	if err := w.WriteMsg(msg); err != nil {
+		s.logger.Debug("write reply", "error", err)
+	}
+}
+
+// stripEDNS removes the OPT record, which belongs to one hop only.
+func stripEDNS(msg *dns.Msg) {
+	extra := make([]dns.RR, 0, len(msg.Extra))
+	for _, rr := range msg.Extra {
+		if rr != nil && rr.Header().Rrtype != dns.TypeOPT {
+			extra = append(extra, rr)
+		}
+	}
+	msg.Extra = extra
+}
+
+// lookup answers q without private addresses. The caller owns the result.
+func (s *Server) lookup(ctx context.Context, q dns.Question, do, cd bool) (*dns.Msg, error) {
+	msg, err := s.lookupRaw(ctx, q, do, cd)
+	// Checked on every answer and not only on new ones, so that a changed
+	// rebind.allow takes effect at once and Redis is not trusted either.
+	if err == nil && s.stripPrivate(q.Name, msg) {
+		s.rebinds.Add(1)
+		s.logger.Warn("removed a private address from a public name", "name", q.Name,
+			"hint", "if you trust this domain, add it to rebind.allow")
+	}
+	return msg, err
+}
+
+func (s *Server) lookupRaw(ctx context.Context, q dns.Question, do, cd bool) (*dns.Msg, error) {
+	key := cacheKey(q, do, cd)
+	if msg, stale, source := s.cache.Get(ctx, key); msg != nil {
+		s.hits.Add(1)
+		cacheHits.WithLabelValues(source, fmt.Sprint(stale)).Inc()
+		if stale {
+			go s.refresh(key, q, do, cd)
+		}
+		return msg, nil
 	}
 	s.misses.Add(1)
 	cacheMisses.Inc()
 
-	key := fmt.Sprintf("%s/%d/%d", normalizeName(q.Name), q.Qtype, q.Qclass)
-	v, err, _ := s.group.Do(key, func() (interface{}, error) { return s.resolve(ctx, &q) })
+	v, err, _ := s.group.Do(key, func() (interface{}, error) { return s.resolve(ctx, key, q, do, cd) })
 	if err != nil {
-		m := new(dns.Msg)
-		m.SetRcode(r, dns.RcodeServerFailure)
-		_ = w.WriteMsg(m)
-		return
+		return nil, err
 	}
-	msg := v.(*dns.Msg).Copy()
-	msg.Id = r.Id
-	_ = w.WriteMsg(msg)
+	return v.(*dns.Msg).Copy(), nil
 }
 
-func (s *Server) refresh(q dns.Question) {
-	timeout := s.cfg.Upstreams.Timeout.Std()
-	if timeout <= 0 {
-		timeout = 2 * time.Second
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+func (s *Server) refresh(key string, q dns.Question, do, cd bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.lookupBudget())
 	defer cancel()
-
-	key := fmt.Sprintf("%s/%d/%d", normalizeName(q.Name), q.Qtype, q.Qclass)
-	_, _, _ = s.group.Do(key, func() (interface{}, error) {
-		return s.resolve(ctx, &q)
-	})
+	_, _, _ = s.group.Do(key, func() (interface{}, error) { return s.resolve(ctx, key, q, do, cd) })
 }
 
-func (s *Server) resolve(ctx context.Context, q *dns.Question) (*dns.Msg, error) {
+func (s *Server) resolve(ctx context.Context, key string, q dns.Question, do, cd bool) (*dns.Msg, error) {
 	req := new(dns.Msg)
-	req.SetQuestion(q.Name, q.Qtype)
-	req.RecursionDesired = true
+	req.SetQuestion(dns.Fqdn(q.Name), q.Qtype)
+	req.CheckingDisabled = cd
+	req.SetEdns0(upstreamUDPSize, do)
 
 	resp, err := s.exchange(ctx, req)
 	if err != nil {
@@ -295,201 +377,90 @@ func (s *Server) resolve(ctx context.Context, q *dns.Question) (*dns.Msg, error)
 		upstreamFailures.Inc()
 		return nil, err
 	}
-	if resp == nil {
-		s.upstreamFails.Add(1)
-		upstreamFailures.Inc()
-		return nil, errors.New("upstream returned empty response")
-	}
-	if resp.Rcode != dns.RcodeSuccess && resp.Rcode != dns.RcodeNameError {
-		s.upstreamFails.Add(1)
-		upstreamFailures.Inc()
-		return nil, fmt.Errorf("upstream returned DNS rcode %d", resp.Rcode)
-	}
-
-	s.cache.Set(ctx, q, resp)
+	stripEDNS(resp)
+	s.cache.Set(key, resp)
 	return resp, nil
 }
 
-func (s *Server) exchange(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
-	if len(msg.Question) != 1 {
-		return nil, fmt.Errorf("exactly one DNS question is required")
-	}
+// CheckName is answered by localdns itself and exists nowhere else, so an
+// answer proves that a query really came through this resolver.
+const CheckName = "check.localdns.test"
 
-	cfg := s.cfg
-	timeout := cfg.Upstreams.Timeout.Std()
-	if timeout <= 0 {
-		timeout = 2 * time.Second
-	}
-
-	for attempt := 0; attempt < max(1, cfg.Upstreams.Attempts); attempt++ {
-		for _, upstream := range cfg.Upstreams.Servers {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			// Per-upstream timeout so one hanging server cannot consume the
-			// whole budget and prevent failover to the next one.
-			uctx, cancel := context.WithTimeout(ctx, timeout)
-			resp, err := s.exchangeUpstream(uctx, upstream, msg)
-			if err != nil {
-				cancel()
-				continue
-			}
-			if resp != nil && resp.Truncated && strings.EqualFold(cfg.Upstreams.Transport, "udp") {
-				if tcpResp, tcpErr := s.exchangeDNSOverTCP(uctx, strings.TrimPrefix(upstream, "udp://"), msg); tcpErr == nil {
-					resp = tcpResp
-				}
-			}
-			cancel()
-			if resp != nil {
-				return resp, nil
-			}
-		}
-	}
-
-	return nil, fmt.Errorf("all upstreams failed")
-}
-
-func (s *Server) exchangeUpstream(ctx context.Context, upstream string, msg *dns.Msg) (*dns.Msg, error) {
-	cfg := s.cfg
-	transport := strings.ToLower(strings.TrimSpace(cfg.Upstreams.Transport))
-
-	switch {
-	case strings.HasPrefix(upstream, "https://"):
-		transport = "doh"
-	case strings.HasPrefix(upstream, "tls://"):
-		transport = "dot"
-	case strings.HasPrefix(upstream, "tcp://"):
-		transport = "tcp"
-	case strings.HasPrefix(upstream, "udp://"):
-		transport = "udp"
-	}
-
-	switch transport {
-	case "doh":
-		return s.exchangeDoH(ctx, upstream, msg)
-	case "dot":
-		return s.exchangeDoT(ctx, upstream, msg)
-	case "tcp":
-		return s.exchangeDNSOverTCP(ctx, strings.TrimPrefix(upstream, "tcp://"), msg)
-	default:
-		return s.exchangeDNSOverUDP(ctx, strings.TrimPrefix(upstream, "udp://"), msg)
-	}
-}
-
-func (s *Server) exchangeDNSOverUDP(ctx context.Context, upstream string, msg *dns.Msg) (*dns.Msg, error) {
-	client := &dns.Client{Net: "udp"}
-	in, _, err := client.ExchangeContext(ctx, msg, upstream)
-	if err != nil {
-		return nil, err
-	}
-	return in, nil
-}
-
-func (s *Server) exchangeDNSOverTCP(ctx context.Context, upstream string, msg *dns.Msg) (*dns.Msg, error) {
-	// dns.ExchangeContext uses UDP; an explicit TCP client is required here.
-	client := &dns.Client{Net: "tcp"}
-	in, _, err := client.ExchangeContext(ctx, msg, upstream)
-	return in, err
-}
-
-func (s *Server) exchangeDoT(ctx context.Context, upstream string, msg *dns.Msg) (*dns.Msg, error) {
-	cfg := s.cfg
-	addr := strings.TrimPrefix(upstream, "tls://")
-	serverName := cfg.Upstreams.DoTServerName
-
-	if host, _, err := net.SplitHostPort(addr); err == nil && serverName == "" {
-		serverName = host
-	}
-	if serverName == "" {
-		serverName = addr
-	}
-
-	client := &dns.Client{
-		Net: "tcp-tls",
-		TLSConfig: &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			ServerName: serverName,
-		},
-	}
-	in, _, err := client.ExchangeContext(ctx, msg, addr)
-	return in, err
-}
-
-func (s *Server) exchangeDoH(ctx context.Context, endpoint string, msg *dns.Msg) (*dns.Msg, error) {
-	endpoint = strings.TrimSpace(endpoint)
-	if !strings.HasPrefix(endpoint, "https://") {
-		return nil, fmt.Errorf("invalid DoH endpoint %q", endpoint)
-	}
-
-	wire, err := msg.Pack()
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wire))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/dns-message")
-	req.Header.Set("Accept", "application/dns-message")
-	req.Header.Set("User-Agent", "localdns/1.0")
-
-	client := s.dohClient()
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("DoH upstream returned HTTP %d", resp.StatusCode)
-	}
-	if ct := strings.ToLower(resp.Header.Get("Content-Type")); ct != "" &&
-		!strings.Contains(ct, "application/dns-message") {
-		return nil, fmt.Errorf("DoH upstream returned content-type %q", ct)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 65536))
-	if err != nil {
-		return nil, err
-	}
-
-	out := new(dns.Msg)
-	if err := out.Unpack(body); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (s *Server) localRecord(r *dns.Msg) (*dns.Msg, bool) {
+// localRecord answers from the configured records, following CNAMEs.
+func (s *Server) localRecord(ctx context.Context, r *dns.Msg) (*dns.Msg, bool) {
 	q := r.Question[0]
-	name := normalizeName(q.Name)
-	recs, ok := s.cfg.Records[name]
-	if !ok {
+	if _, ok := s.localTypes(normalizeName(q.Name)); !ok {
 		return nil, false
 	}
 	out := new(dns.Msg)
 	out.SetReply(r)
 	out.Authoritative = true
-	out.RecursionAvailable = true
-	for _, v := range recs[dns.TypeToString[q.Qtype]] {
-		h := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: 60}
-		switch q.Qtype {
-		case dns.TypeA:
-			if ip := net.ParseIP(v).To4(); ip != nil {
-				out.Answer = append(out.Answer, &dns.A{Hdr: h, A: ip})
+	owner := q.Name
+	for depth := 0; depth < 8; depth++ {
+		recs, ok := s.localTypes(normalizeName(owner))
+		if !ok {
+			next := dns.Question{Name: dns.Fqdn(owner), Qtype: q.Qtype, Qclass: q.Qclass}
+			msg, err := s.lookup(ctx, next, wantsDNSSEC(r), r.CheckingDisabled)
+			if err != nil {
+				out.Rcode = dns.RcodeServerFailure
+				return out, true
 			}
-		case dns.TypeAAAA:
-			if ip := net.ParseIP(v).To16(); ip != nil {
-				out.Answer = append(out.Answer, &dns.AAAA{Hdr: h, AAAA: ip})
-			}
-		case dns.TypeCNAME:
-			out.Answer = append(out.Answer, &dns.CNAME{Hdr: h, Target: dns.Fqdn(v)})
-		case dns.TypeTXT:
-			out.Answer = append(out.Answer, &dns.TXT{Hdr: h, Txt: []string{v}})
+			out.Rcode = msg.Rcode
+			out.Answer = append(out.Answer, msg.Answer...)
+			out.Ns = msg.Ns
+			return out, true
 		}
+		if target := recs["CNAME"]; len(target) > 0 && q.Qtype != dns.TypeCNAME {
+			out.Answer = append(out.Answer, localRR(owner, dns.TypeCNAME, target[0]))
+			owner = dns.Fqdn(target[0])
+			continue
+		}
+		for _, v := range recs[dns.TypeToString[q.Qtype]] {
+			out.Answer = append(out.Answer, localRR(owner, q.Qtype, v))
+		}
+		return out, true
 	}
+	out.Answer = nil
+	out.Rcode = dns.RcodeServerFailure // CNAME loop
 	return out, true
+}
+
+func (s *Server) localTypes(name string) (map[string][]string, bool) {
+	if name == CheckName {
+		return map[string][]string{"A": {"127.0.0.1"}, "TXT": {"localdns " + Version}}, true
+	}
+	recs, ok := s.cfg.Records[name]
+	return recs, ok
+}
+
+// localRR builds a record from a value that config validation has accepted.
+func localRR(owner string, qtype uint16, v string) dns.RR {
+	h := dns.RR_Header{Name: owner, Rrtype: qtype, Class: dns.ClassINET, Ttl: 60}
+	switch qtype {
+	case dns.TypeA:
+		return &dns.A{Hdr: h, A: net.ParseIP(v).To4()}
+	case dns.TypeAAAA:
+		return &dns.AAAA{Hdr: h, AAAA: net.ParseIP(v).To16()}
+	case dns.TypeCNAME:
+		return &dns.CNAME{Hdr: h, Target: dns.Fqdn(v)}
+	default: // TXT, in strings of at most 255 bytes each
+		txt := []string{}
+		for len(v) > 255 {
+			txt, v = append(txt, v[:255]), v[255:]
+		}
+		return &dns.TXT{Hdr: h, Txt: append(txt, v)}
+	}
+}
+
+// bindHint explains the two bind errors people actually hit.
+func bindHint(err error) string {
+	switch {
+	case errors.Is(err, syscall.EACCES):
+		return " (ports below 1024 need sudo; or try --port 5300)"
+	case errors.Is(err, syscall.EADDRINUSE):
+		return " (another program, or another localdns, already uses this port)"
+	}
+	return ""
 }
 
 func (s *Server) live(w http.ResponseWriter, r *http.Request) {
@@ -512,7 +483,11 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
 	defer cancel()
 	redisOK := s.cache.Ping(ctx) == nil
-	status := map[string]interface{}{"status": "ok", "redis": "ok", "ready": s.ready.Load(), "version": Version}
+	redisState := "ok"
+	if !s.cache.RedisEnabled() {
+		redisState = "disabled"
+	}
+	status := map[string]interface{}{"status": "ok", "redis": redisState, "ready": s.ready.Load(), "version": Version}
 	if !redisOK {
 		status["status"] = "degraded"
 		status["redis"] = "degraded"
@@ -527,6 +502,41 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(status)
 }
 
+// Stats is what /stats reports.
+type Stats struct {
+	Version          string          `json:"version"`
+	UptimeSeconds    int64           `json:"uptime_seconds"`
+	Queries          uint64          `json:"queries"`
+	CacheHits        uint64          `json:"cache_hits"`
+	CacheMisses      uint64          `json:"cache_misses"`
+	HitRatePercent   float64         `json:"hit_rate_percent"`
+	Refused          uint64          `json:"refused"`
+	UpstreamFailures uint64          `json:"upstream_failures"`
+	RebindsBlocked   uint64          `json:"rebinds_blocked"`
+	RunningAsRoot    bool            `json:"running_as_root"`
+	Tor              bool            `json:"tor"`
+	Upstreams        []UpstreamStats `json:"upstreams"`
+}
+
+func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
+	st := Stats{
+		Version: Version, UptimeSeconds: int64(time.Since(s.started).Seconds()),
+		Queries: s.total.Load(), CacheHits: s.hits.Load(), CacheMisses: s.misses.Load(),
+		Refused: s.refused.Load(), UpstreamFailures: s.upstreamFails.Load(),
+		RebindsBlocked: s.rebinds.Load(), RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor,
+	}
+	if n := st.CacheHits + st.CacheMisses; n > 0 {
+		st.HitRatePercent = math.Round(1000*float64(st.CacheHits)/float64(n)) / 10
+	}
+	for _, u := range s.upstreams {
+		st.Upstreams = append(st.Upstreams, u.stats())
+	}
+	w.Header().Set("Content-Type", "application/json")
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(st)
+}
+
 func slogLevel(v string) slog.Level {
 	switch strings.ToLower(v) {
 	case "debug":
@@ -538,46 +548,4 @@ func slogLevel(v string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
-}
-func (s *Server) dohClient() *http.Client {
-	s.dohOnce.Do(func() {
-		cfg := s.cfg
-		transport := &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   5 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          32,
-			MaxIdleConnsPerHost:   8,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ExpectContinueTimeout: 1 * time.Second,
-		}
-		if cfg.Upstreams.SOCKS5Proxy != "" {
-			proxyURL, err := url.Parse("socks5h://" + cfg.Upstreams.SOCKS5Proxy)
-			if err == nil {
-				transport.Proxy = http.ProxyURL(proxyURL)
-			} else {
-				// Fail closed: never silently fall back to a direct
-				// connection when a (Tor) proxy was requested.
-				s.logger.Error("invalid socks5_proxy; DoH queries will fail", "error", err)
-				perr := err
-				transport.Proxy = func(*http.Request) (*url.URL, error) { return nil, perr }
-			}
-		}
-		s.dohHTTP = &http.Client{
-			Transport: transport,
-			Timeout:   maxDuration(cfg.Upstreams.Timeout.Std(), 2*time.Second),
-		}
-	})
-	return s.dohHTTP
-}
-
-func maxDuration(a, b time.Duration) time.Duration {
-	if a > b {
-		return a
-	}
-	return b
 }

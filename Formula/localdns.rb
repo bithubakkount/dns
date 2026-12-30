@@ -1,18 +1,16 @@
 class Localdns < Formula
-  desc "Local DNS caching resolver with Redis"
+  desc "Local caching DNS resolver"
   homepage "https://github.com/bithubakkount/dns"
-  url "https://github.com/bithubakkount/dns/archive/refs/tags/v0.3.4.tar.gz"
-  sha256 "REPLACE_AFTER_TAGGING"
   license "MIT"
+  # Install with --HEAD until there is a tagged release. Then add:
+  #   url "https://github.com/bithubakkount/dns/archive/refs/tags/vX.Y.Z.tar.gz"
+  #   sha256 "..."
+  head "https://github.com/bithubakkount/dns.git", branch: "master"
 
   depends_on "go" => :build
-  depends_on "redis"
 
   def install
-    system "go", "build", *std_go_args(ldflags: "-s -w -X github.com/bithubakkount/dns/internal/app.Version=0.3.4"), "./cmd/localdns"
-
-    # std_go_args already installs bin/localdns. Do not run bin.install on
-    # "localdns": that path is a prebuilt binary committed in the repo.
+    system "go", "build", *std_go_args(ldflags: "-s -w"), "./cmd/localdns"
     (etc/"localdns").install "configs/localdns.yaml" unless (etc/"localdns/localdns.yaml").exist?
   end
 
@@ -22,13 +20,13 @@ class Localdns < Formula
     run_at_load true
     require_root true
     process_type :background
-    error_log_path var/"log/localdns.error.log"
+    error_log_path var/"log/localdns.log"
     log_path var/"log/localdns.log"
     working_dir HOMEBREW_PREFIX
   end
 
   test do
-    assert_equal "0.3.4", shell_output("#{bin}/localdns --version").strip
+    assert_match(/^\d+\.\d+\.\d+$/, shell_output("#{bin}/localdns --version"))
     system bin/"localdns", "--config", etc/"localdns/localdns.yaml", "--check-config"
   end
 end
