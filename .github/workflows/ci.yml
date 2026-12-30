@@ -101,7 +101,7 @@ jobs:
           sleep 3
           dig +short @127.0.0.1 check.localdns.test | grep 127.0.0.1
       - run: sh scripts/install-macos.sh --no-tor
-      - run: "! pgrep localdns-old && test ! -e /Library/LaunchDaemons/homebrew.mxcl.localdns.plist"
+      - run: "! pgrep localdns-old && test ! -e /Library/LaunchDaemons/homebrew.mxcl.localdns.plist && test -e /etc/localdns/replaced/homebrew.mxcl.localdns.plist"
       - run: ps -axo user,command | grep '[P]rivilegedHelperTools/localdns' | grep '^nobody'
       - run: curl -fsS -o /dev/null https://example.com
       - name: The desktop app is installed and understands localdns

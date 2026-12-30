@@ -81,8 +81,9 @@ for label in $(launchctl list | awk '$3 ~ /localdns/ && $3 !~ /^application\./ {
 done
 for old in /Library/LaunchDaemons/*localdns*.plist /Library/LaunchAgents/*localdns*.plist "$HOME"/Library/LaunchAgents/*localdns*.plist; do
   if [ -e "$old" ] && [ "$old" != "$PLIST" ]; then
-    echo "Removing the older service file $old"
-    sudo rm -f "$old"
+    echo "Moving the older service file $old to /etc/localdns/replaced"
+    sudo mkdir -p /etc/localdns/replaced
+    sudo mv -f "$old" /etc/localdns/replaced/
   fi
 done
 
