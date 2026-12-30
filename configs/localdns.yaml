@@ -7,6 +7,10 @@ tor: false
 # Block ads and trackers? Change it with: sudo localdns block on
 block_ads: false
 
+# Where the names come from: https:// addresses or full file paths. Keep this on
+# one line. Change it with: sudo localdns lists add <address>
+block_lists: ["https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"]
+
 # Root is only used to open port 53. After that localdns becomes this user.
 user: nobody
 
@@ -37,8 +41,6 @@ cache:
 
 # Details for block_ads. A name covers its subdomains, and allow wins.
 # blocking:
-#   lists: # https:// addresses or full file paths
-#     - https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
 #   block: [annoying.example]
 #   allow: [needed.example]
 #   refresh: 24h

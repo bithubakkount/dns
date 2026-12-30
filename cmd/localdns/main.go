@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/bithubakkount/dns/internal/app"
@@ -20,6 +21,14 @@ Usage:
   localdns setup [flags]    choose about Tor and ad blocking
   localdns tor on|off       send lookups through Tor, or directly
   localdns block on|off     block ads and trackers, or do not
+  localdns lists            show the block lists
+  localdns lists add|remove <https address or file>
+  localdns status [--json]  show whether it runs and how it is set up
+
+On macOS, once installed (with sudo):
+  localdns start [service]  start it and use it, for example for "Wi-Fi"
+  localdns stop             go back to the previous DNS servers and stop it
+  localdns restart          apply changed settings
 
 Flags:
 `
@@ -28,7 +37,7 @@ func main() {
 	args, command := os.Args[1:], "run"
 	if len(args) > 0 {
 		switch args[0] {
-		case "run", "doctor", "setup", "tor", "block":
+		case "run", "doctor", "setup", "tor", "block", "lists", "status", "start", "stop", "restart":
 			command, args = args[0], args[1:]
 		}
 	}
@@ -40,6 +49,17 @@ func main() {
 		choice, args = args[0], args[1:]
 	}
 
+	operand := ""
+	switch {
+	case command == "lists" && len(args) > 0 && !strings.HasPrefix(args[0], "-"):
+		if len(args) < 2 || args[0] != "add" && args[0] != "remove" {
+			exit(2, "usage: localdns lists [add|remove <https address or file>]")
+		}
+		choice, operand, args = args[0], args[1], args[2:]
+	case command == "start" && len(args) > 0 && !strings.HasPrefix(args[0], "-"):
+		operand, args = args[0], args[1:]
+	}
+
 	fs := flag.NewFlagSet("localdns", flag.ExitOnError)
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
@@ -49,6 +69,7 @@ func main() {
 	port := fs.Int("port", 0, "DNS port, for this run only")
 	httpPort := fs.Int("http-port", 0, "port for /stats and health checks, for this run only")
 	tor := fs.Bool("tor", false, "send lookups through Tor, for this run only (--tor=false turns it off)")
+	asJSON := fs.Bool("json", false, "with status: print JSON")
 	checkConfig := fs.Bool("check-config", false, "validate configuration and exit")
 	fromInstaller := fs.Bool("from-installer", false, "used by the installer: leave out the instructions it takes care of")
 	version := fs.Bool("version", false, "print version and exit")
@@ -68,7 +89,7 @@ func main() {
 		path = app.FindConfig()
 	}
 
-	if command == "setup" || command == "tor" || command == "block" {
+	if command == "setup" || command == "tor" || command == "block" || choice != "" {
 		if path == "" {
 			path = app.DefaultConfigPaths[0]
 		}
@@ -78,6 +99,14 @@ func main() {
 			err = app.Setup(os.Stdin, os.Stdout, path, !*fromInstaller)
 		case "tor":
 			err = app.ChooseTor(os.Stdout, path, choice == "on", !*fromInstaller)
+		case "lists":
+			change := app.AddBlockList
+			if choice == "remove" {
+				change = app.RemoveBlockList
+			}
+			if err = change(path, operand); err == nil {
+				fmt.Printf("Saved in %s\n", path)
+			}
 		case "block":
 			err = app.ChooseBlocking(os.Stdout, path, choice == "on")
 		}
@@ -87,7 +116,7 @@ func main() {
 			exit(1, "%v", err)
 		}
 		if !*fromInstaller {
-			fmt.Println("Restart localdns to apply it. On macOS: sudo launchctl kickstart -k system/io.github.bithubakkount.localdns")
+			fmt.Println("To apply it: sudo localdns restart")
 		}
 		return
 	}
@@ -109,6 +138,36 @@ func main() {
 	}
 	if *checkConfig {
 		fmt.Println("configuration OK")
+		return
+	}
+	switch command {
+	case "lists":
+		for _, l := range cfg.BlockLists {
+			fmt.Println(l)
+		}
+		return
+	case "status":
+		app.PrintStatus(os.Stdout, app.GetStatus(cfg), *asJSON)
+		return
+	case "start", "stop", "restart":
+		mac, err := app.NewMac(os.Stdout)
+		if err != nil {
+			exit(1, "%v", err)
+		}
+		if os.Geteuid() != 0 {
+			exit(1, "this needs sudo: sudo localdns %s", command)
+		}
+		switch command {
+		case "start":
+			err = mac.Start(cfg, operand)
+		case "stop":
+			err = mac.Stop(cfg)
+		case "restart":
+			err = mac.Restart(cfg)
+		}
+		if err != nil {
+			exit(1, "%v", err)
+		}
 		return
 	}
 	if command == "doctor" {

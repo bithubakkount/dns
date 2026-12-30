@@ -27,7 +27,6 @@ jobs:
         env:
           LOCALDNS_TEST_REDIS: 127.0.0.1:6379
       - run: go test ./internal/app -run xxx -fuzz FuzzDNSInput -fuzztime 30s
-      - run: sh scripts/test-scripts.sh
 
   macos:
     runs-on: macos-latest
@@ -77,6 +76,28 @@ jobs:
       - run: sh scripts/install-macos.sh --no-tor
       - run: ps -axo user,command | grep '[P]rivilegedHelperTools/localdns' | grep '^nobody'
       - run: curl -fsS -o /dev/null https://example.com
+      - name: The desktop app is installed and understands localdns
+        run: |
+          app=/Applications/localdns.app/Contents/MacOS/localdns-app
+          "$app" --self-test
+          "$app" --status | tee /dev/stderr | grep 'running=true in_use=true tor=false block_ads=false lists=1'
+          codesign --verify /Applications/localdns.app
+          open /Applications/localdns.app && sleep 5 && pgrep localdns-app
+      - name: Picture
+        run: |
+          /Applications/localdns.app/Contents/MacOS/localdns-app --picture /tmp/p.png && echo "PNG1 $(base64 -i /tmp/p.png | tr -d '\n')"
+          sips -s format png /Applications/localdns.app/Contents/Resources/icon.icns --out /tmp/i.png -z 256 256 >/dev/null && echo "PNG2 $(base64 -i /tmp/i.png | tr -d '\n')"
+      - name: Stop, change the settings, start again, as the app does
+        run: |
+          sudo localdns stop
+          ! pgrep -f PrivilegedHelperTools/localdns
+          sleep 2 && curl -fsS -o /dev/null https://example.com
+          sudo localdns lists add https://example.com/none.txt && sudo localdns lists remove https://example.com/none.txt
+          sudo localdns block on && sudo localdns restart
+          sudo localdns start && sleep 10
+          /Applications/localdns.app/Contents/MacOS/localdns-app --status | grep 'running=true in_use=true tor=false block_ads=true'
+          test "$(dig +short doubleclick.net)" = 0.0.0.0
+          sudo localdns block off && sudo localdns restart && test "$(dig +short doubleclick.net)" != 0.0.0.0
       - name: Updating an installed copy works too
         run: sh scripts/install-macos.sh
       - name: Switching to Tor installs and starts it (needs the public Tor network)
@@ -88,7 +109,8 @@ jobs:
         run: |
           sh scripts/uninstall.sh
           sleep 2
-          test ! -e /Library/PrivilegedHelperTools/localdns
+          test ! -e /Library/PrivilegedHelperTools/localdns && test ! -e /Applications/localdns.app
+          networksetup -getdnsservers Ethernet | tee /dev/stderr | grep -v 127.0.0.1
           curl -fsS -o /dev/null https://example.org
       - if: failure()
         run: sudo cat /var/log/localdns.log; scutil --dns | head -20

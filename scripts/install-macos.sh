@@ -28,6 +28,14 @@ if ! command -v go >/dev/null; then
   brew install go
 fi
 make build
+APP=no
+if ! xcrun --find swiftc >/dev/null 2>&1; then
+  echo "Note: no desktop app, because Apple's command line tools are missing (xcode-select --install)"
+elif sh scripts/build-app.sh; then
+  APP=yes
+else
+  echo "Note: the desktop app could not be built. The rest works without it." >&2
+fi
 ./bin/localdns --config configs/localdns.yaml --check-config
 
 echo "Installing. macOS may ask for your password."
@@ -92,27 +100,24 @@ END
 sudo chown root:wheel "$PLIST"
 sudo chmod 644 "$PLIST"
 
-# The old job may need a moment to go away before the new one can load.
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if sudo launchctl bootstrap system "$PLIST" 2>/dev/null; then break; fi
-  sleep 1
-done
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if [ "$(dig +short +time=1 +tries=1 @127.0.0.1 check.localdns.test A 2>/dev/null)" = 127.0.0.1 ]; then
-    if [ "$USES_TOR" != no ]; then
-      echo "Waiting for Tor to connect (up to a minute)"
-      for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
-        if dig +time=5 +tries=1 @127.0.0.1 example.com A 2>/dev/null | grep -q "status: NOERROR"; then break; fi
-        sleep 1
-      done
-    fi
-    sh scripts/setup-dns.sh
-    echo
-    exec "$BIN" doctor --config "$CONFIG"
-  fi
-  sleep 1
-done
-echo "localdns did not start. The end of $LOG:" >&2
-sudo tail -n 5 "$LOG" >&2 || true
-echo "To go back to your previous DNS: sh scripts/uninstall.sh" >&2
-exit 1
+# Remembered DNS servers used to live here.
+OLD_RECORD="$HOME/.localdns-previous-dns"
+if [ -s "$OLD_RECORD" ] && [ ! -e /etc/localdns/previous-dns ]; then
+  sudo install -o root -g wheel -m 644 "$OLD_RECORD" /etc/localdns/previous-dns
+fi
+rm -f "$OLD_RECORD"
+
+if [ "$APP" = yes ]; then
+  rm -rf /Applications/localdns.app
+  cp -R bin/localdns.app /Applications/
+  echo "The desktop app is in your Applications folder."
+fi
+
+if ! sudo "$BIN" start --config "$CONFIG"; then
+  echo "The end of $LOG:" >&2
+  sudo tail -n 5 "$LOG" >&2 || true
+  echo "To go back to your previous DNS: sudo localdns stop" >&2
+  exit 1
+fi
+echo
+exec "$BIN" doctor --config "$CONFIG"

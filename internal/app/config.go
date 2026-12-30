@@ -33,7 +33,10 @@ type Config struct {
 	User string `yaml:"user"`
 	// BlockAds turns the block lists on. Blocking holds the details.
 	BlockAds bool `yaml:"block_ads"`
-	Blocking struct {
+	// BlockLists are the lists to use. On one line, so that commands and the
+	// desktop app can change them without touching the rest of the file.
+	BlockLists []string `yaml:"block_lists"`
+	Blocking   struct {
 		Lists   []string `yaml:"lists"`
 		Block   []string `yaml:"block"`
 		Allow   []string `yaml:"allow"`
@@ -171,8 +174,11 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Cache.StaleTTL, Duration(30*time.Second))
 	setDefault(&c.Cache.StaleIfError, Duration(24*time.Hour))
 	setDefault(&c.Blocking.Refresh, Duration(24*time.Hour))
-	if c.Blocking.Lists == nil {
-		c.Blocking.Lists = []string{DefaultBlockList}
+	if c.BlockLists == nil {
+		c.BlockLists = c.Blocking.Lists // where they used to be
+	}
+	if c.BlockLists == nil {
+		c.BlockLists = []string{DefaultBlockList}
 	}
 
 	u := &c.Upstreams
@@ -262,9 +268,9 @@ func (c *Config) validate() error {
 			return errors.New("redis: a server on another machine needs both tls: true and a password")
 		}
 	}
-	for _, l := range c.Blocking.Lists {
+	for _, l := range c.BlockLists {
 		if !strings.HasPrefix(l, "https://") && !strings.HasPrefix(l, "/") {
-			return fmt.Errorf("blocking.lists: %q must be an https:// address or a full file path", l)
+			return fmt.Errorf("block_lists: %q must be an https:// address or a full file path", l)
 		}
 	}
 	for key, names := range map[string][]string{"block": c.Blocking.Block, "allow": c.Blocking.Allow} {

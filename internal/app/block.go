@@ -37,11 +37,20 @@ func newNameSet(names []string) nameSet {
 type blocker struct {
 	allow, block nameSet
 	listed       atomic.Pointer[nameSet] // downloaded, replaced as a whole
+	lists        atomic.Pointer[[]ListStats]
+}
+
+// ListStats is the outcome of the last time a block list was loaded.
+type ListStats struct {
+	Source  string `json:"source"`
+	Domains int    `json:"domains"`
+	Error   string `json:"error,omitempty"`
 }
 
 func newBlocker(c Config) *blocker {
 	b := &blocker{allow: newNameSet(c.Blocking.Allow), block: newNameSet(c.Blocking.Block)}
 	b.listed.Store(&nameSet{})
+	b.lists.Store(&[]ListStats{})
 	return b
 }
 
@@ -131,7 +140,8 @@ func (s *Server) readBlockList(ctx context.Context, source string) ([]byte, erro
 func (s *Server) loadBlockLists(ctx context.Context) error {
 	all := nameSet{}
 	var errs []error
-	for _, source := range s.cfg.Blocking.Lists {
+	stats := []ListStats{}
+	for _, source := range s.cfg.BlockLists {
 		one := nameSet{}
 		b, err := s.readBlockList(ctx, source)
 		if err == nil {
@@ -142,10 +152,13 @@ func (s *Server) loadBlockLists(ctx context.Context) error {
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", source, err))
+			stats = append(stats, ListStats{Source: source, Error: err.Error()})
 			continue
 		}
+		stats = append(stats, ListStats{Source: source, Domains: len(one)})
 		maps.Copy(all, one)
 	}
+	s.blocker.lists.Store(&stats)
 	if len(errs) == 0 || len(*s.blocker.listed.Load()) == 0 {
 		s.blocker.listed.Store(&all)
 	}

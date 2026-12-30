@@ -13,6 +13,7 @@ do go out. Made for macOS, and also runs on Linux.
 - Keeps answering from memory when your connection or provider fails
 - Your own names for machines at home, and separate servers for a VPN
 - Optional: everything through Tor, chosen with one command
+- A small Mac app to switch it on and off, use Tor, and manage block lists
 - `localdns doctor` tells you whether it really works
 
 ## Try it
@@ -45,8 +46,25 @@ points your current connection at it, and runs `localdns doctor`. It changes
 your DNS settings only once localdns is answering.
 
 - Update: `git pull && sh scripts/install-macos.sh`
-- Another connection: `sh scripts/setup-dns.sh "Ethernet"`
 - Remove: `sh scripts/uninstall.sh` puts your previous DNS servers back
+
+### The app
+
+The installer puts **localdns** in your Applications folder. It switches localdns
+on and off, turns Tor and ad blocking on and off, and adds and removes block
+lists. Every change asks for your password, because it affects the whole Mac.
+
+The same from Terminal:
+
+```bash
+sudo localdns stop               # back to your previous DNS servers
+sudo localdns start              # or, for one connection: start "Ethernet"
+sudo localdns tor on             # or off
+sudo localdns block on           # or off
+sudo localdns lists add https://example.com/list.txt     # or remove
+sudo localdns restart            # apply the changes
+localdns status
+```
 
 There is also a Homebrew formula in this repository. The installer is safer,
 because Homebrew's folders can be changed by any program you run.
@@ -84,7 +102,7 @@ change, check it and restart:
 
 ```bash
 localdns --check-config
-sudo launchctl kickstart -k system/io.github.bithubakkount.localdns
+sudo localdns restart
 ```
 
 ### Your own names
@@ -110,8 +128,8 @@ sudo localdns block on      # or off; then restart as above
 This uses the [StevenBlack list](https://github.com/StevenBlack/hosts), refreshed
 daily. Subdomains are covered, and so are trackers hiding behind an alias. It
 cannot block ads that come from the same address as the content, as on YouTube.
-If a site breaks, add its domain to `blocking.allow`. `blocking.lists` takes other
-lists, and `blocking.block` single domains.
+If a site breaks, add its domain to `blocking.allow`. Add other lists with
+`sudo localdns lists add`, and single domains under `blocking.block`.
 
 ### A VPN or router with its own names
 
@@ -189,7 +207,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 - Security: gives up root after starting; blocks DNS rebinding; a Redis on
   another machine needs a password and TLS; the current folder is no longer
   searched for a configuration.
-- New: a macOS installer.
+- New: a macOS installer and desktop app, and commands to start and stop.
 - New: ad and tracker blocking; `forward` for a VPN or router; old answers are
   used for up to 24 hours when no server can be reached; private names stay
   private; Firefox is told to use localdns unless you chose otherwise in it.

@@ -563,6 +563,7 @@ type Stats struct {
 	RebindsBlocked   uint64          `json:"rebinds_blocked"`
 	Blocked          uint64          `json:"blocked"`
 	BlockedDomains   int             `json:"blocked_domains"`
+	BlockLists       []ListStats     `json:"block_lists"`
 	OldAnswersUsed   uint64          `json:"old_answers_used"`
 	RunningAsRoot    bool            `json:"running_as_root"`
 	Tor              bool            `json:"tor"`
@@ -574,7 +575,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Version: Version, UptimeSeconds: int64(time.Since(s.started).Seconds()),
 		Queries: s.total.Load(), CacheHits: s.hits.Load(), CacheMisses: s.misses.Load(),
 		Refused: s.refused.Load(), UpstreamFailures: s.upstreamFails.Load(),
-		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), OldAnswersUsed: s.rescued.Load(),
+		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), BlockLists: *s.blocker.lists.Load(), OldAnswersUsed: s.rescued.Load(),
 		RebindsBlocked: s.rebinds.Load(), RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor,
 	}
 	if n := st.CacheHits + st.CacheMisses; n > 0 {

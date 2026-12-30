@@ -69,7 +69,8 @@ func TestBlocking(t *testing.T) {
 	})
 	s := startServer(t, fmt.Sprintf(`
 block_ads: true
-blocking: {lists: [%q], block: [mine.test], allow: [good.ads.test, cloaked-ok.test]}
+block_lists: [%q]
+blocking: {block: [mine.test], allow: [good.ads.test, cloaked-ok.test]}
 records: {own.ads.test: {A: [192.168.1.10]}}`, list), up.addr)
 	for i := 0; i < 200 && len(*s.blocker.listed.Load()) == 0; i++ {
 		time.Sleep(5 * time.Millisecond)
@@ -98,7 +99,7 @@ func TestBlockListDownload(t *testing.T) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer srv.Close()
-	s := newTestServer(t, testConfig(t, fmt.Sprintf("block_ads: true\nblocking: {lists: [%q]}", srv.URL), "192.0.2.1"))
+	s := newTestServer(t, testConfig(t, fmt.Sprintf("block_ads: true\nblock_lists: [%q]", srv.URL), "192.0.2.1"))
 	s.tlsRoots = x509.NewCertPool()
 	s.tlsRoots.AddCert(srv.Certificate())
 	if err := s.loadBlockLists(context.Background()); err != nil {
@@ -123,7 +124,7 @@ func TestOneBadBlockListDoesNotStopTheOthers(t *testing.T) {
 	if err := os.WriteFile(list, []byte("ads.test\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	s := newTestServer(t, testConfig(t, fmt.Sprintf("block_ads: true\nblocking: {lists: [/no/such/list, %q]}", list), "192.0.2.1"))
+	s := newTestServer(t, testConfig(t, fmt.Sprintf("block_ads: true\nblock_lists: [/no/such/list, %q]", list), "192.0.2.1"))
 	if err := s.loadBlockLists(context.Background()); err == nil || !strings.Contains(err.Error(), "/no/such/list") {
 		t.Errorf("the bad list is not reported: %v", err)
 	}

@@ -137,7 +137,7 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupHost(ctx, CheckName)
 	if err != nil || !slices.Contains(ips, "127.0.0.1") {
-		fail("on macOS run: sh scripts/setup-dns.sh (elsewhere, set the DNS server to "+cfg.Listen.Address+")", "programs here still use another DNS server")
+		fail("on macOS run: sudo localdns start (elsewhere, set the DNS server to "+cfg.Listen.Address+")", "programs here still use another DNS server")
 		return healthy
 	}
 	ok("programs here get their answers from localdns")
