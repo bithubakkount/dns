@@ -33,6 +33,7 @@ cp configs/localdns.yaml LICENSE "$WORK/extra/"
   done < "$WORK/modules"
 } > "$WORK/extra/licenses-of-others.txt"
 
+sh scripts/get-tor.sh "$ROOT/Library/PrivilegedHelperTools/localdns-tor"
 ARCHS="arm64 x86_64" EXTRA="$WORK/extra" sh scripts/build-app.sh
 mv bin/localdns.app "$ROOT/Applications/"
 install -m 644 "configs/$LABEL.plist" "$ROOT/Library/LaunchDaemons/"
@@ -45,4 +46,6 @@ plutil -replace 0.BundleIsVersionChecked -bool false "$WORK/parts.plist"
 pkgbuild --root "$ROOT" --component-plist "$WORK/parts.plist" --scripts desktop/package/scripts \
   --identifier "$LABEL.pkg" --version "$VERSION" --ownership recommended "$WORK/localdns-parts.pkg"
 productbuild --distribution desktop/package/distribution.xml --resources desktop/package --package-path "$WORK" bin/localdns.pkg
+rm -rf bin/tor
+cp -R "$ROOT/Library/PrivilegedHelperTools/localdns-tor" bin/tor # for get-tor-source.sh
 echo "Built bin/localdns.pkg, version $VERSION"

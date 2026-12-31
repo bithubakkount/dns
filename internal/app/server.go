@@ -26,7 +26,7 @@ import (
 	"golang.org/x/time/rate"
 )
 
-var Version = "0.6.0"
+var Version = "0.7.0"
 
 type Server struct {
 	cfg                             Config

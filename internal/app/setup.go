@@ -203,7 +203,8 @@ func ChooseTor(out io.Writer, path string, on, hints bool) error {
 		_ = conn.Close()
 	} else {
 		fmt.Fprintf(out, "Tor is NOT running at %s, and nothing will resolve until it is.\n"+
-			"On macOS: brew install tor && brew services start tor\n", cfg.Upstreams.SOCKS5Proxy)
+			"On macOS, sudo localdns restart starts it after sudo localdns tor install, if you used the\n"+
+			"downloaded installer. Otherwise: brew install tor && brew services start tor\n", cfg.Upstreams.SOCKS5Proxy)
 	}
 	return nil
 }

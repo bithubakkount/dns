@@ -1,5 +1,9 @@
 # Security policy
 
+localdns is a personal project and not a paid product. It comes without any
+warranty, support or promise of fixes. **Security is the responsibility of whoever
+uses it.**
+
 ## Reporting a vulnerability
 
 Please report it privately through
@@ -38,3 +42,10 @@ reproduce it. Only the latest release gets fixes.
   change cached answers; localdns logs a warning.
 - **Someone with root on this computer.** They can read the saved cache, which shows
   which sites were visited. Turn it off with `cache.file: none`.
+
+## Tor in the installer
+
+The downloaded installer includes Tor's network program from the Tor Project, with
+its checksum pinned in `desktop/package/tor.version`. A weekly check compares it with
+the latest version and verifies the signature of new ones. A fix reaches you only when
+you install an update of localdns: use **Check for Updates…**.

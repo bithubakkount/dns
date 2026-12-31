@@ -91,6 +91,8 @@ struct Status: Decodable {
     var inUse = false
     var tor = false
     var torReady = false
+    var torIncluded = false
+    var torInstalled = false
     var blockAds = false
     var blockLists: [String] = []
     var rememberSeconds = 3600
@@ -164,10 +166,21 @@ func runAsRoot(_ commands: [[String]]) throws -> Bool {
 
 let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].first(where: FileManager.default.isExecutableFile)
 
+/// Homebrew's Tor.
 func isTorInstalled() -> Bool {
     guard let brew else { return false }
     return FileManager.default.isExecutableFile(atPath: (brew as NSString).deletingLastPathComponent + "/tor")
 }
+
+let torExplanation = """
+    This sets up the Tor network program that came with localdns. It is not Tor Browser, and it stays off until you turn on the switch.
+
+    Your DNS provider then no longer sees your address. Websites still do, because only lookups use Tor. Lookups become slower.
+
+    Some workplaces and countries do not allow Tor. Whether you may use it, and keeping it up to date with Check for Updates, is your responsibility.
+
+    This product is not endorsed or sponsored by, or affiliated with, the Tor Project. Tor is a trademark of The Tor Project.
+    """
 
 // MARK: - State
 
@@ -220,6 +233,7 @@ final class Model: ObservableObject {
     @Published var newList = ""
     @Published var tab = Tab.settings
     @Published var askedToForget = false
+    @Published var askedToInstallTor = false
 
     func refresh() async {
         guard FileManager.default.isExecutableFile(atPath: tool) else {
@@ -258,9 +272,9 @@ final class Model: ObservableObject {
 
     /// Tor belongs to the user, not to root, so this needs no password.
     private func startTor() async throws {
-        if status.torReady { return }
+        if status.torReady || status.torInstalled { return } // localdns starts its own Tor itself
         guard let brew, isTorInstalled() else {
-            throw Failure(message: "Tor is not installed. Paste this into Terminal, then try again:\nbrew install tor")
+            throw Failure(message: "Tor is not installed.")
         }
         _ = try await Task.detached { try run(brew, ["services", "start", "tor"]) }.value
         for _ in 0..<20 {
@@ -274,6 +288,12 @@ final class Model: ObservableObject {
     func setRunning(_ on: Bool) {
         perform(on ? "Starting" : "Stopping", [[on ? "start" : "stop"]], startTorFirst: on && status.tor)
     }
+
+    /// Without any Tor, the switch would only stop all lookups.
+    var hasTor: Bool { status.tor || status.torReady || status.torInstalled || isTorInstalled() }
+
+    func installTor() { perform("Installing Tor", [["tor", "install"]]) }
+    func removeTor() { perform("Removing Tor", [["tor", "remove"]]) }
 
     func setTor(_ on: Bool) {
         perform(on ? "Switching to Tor" : "Switching to direct lookups", [["tor", on ? "on" : "off"], ["restart"]], startTorFirst: on)
@@ -385,8 +405,28 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var settings: some View {
-        row("Send lookups through Tor", "Hides your address from the DNS provider. Slower.",
-            model.status.tor, model.setTor)
+        VStack(alignment: .leading, spacing: 4) {
+            row("Send lookups through Tor", "Hides your address from the DNS provider, not from websites. Slower.",
+                model.status.tor, model.setTor)
+                .disabled(!model.hasTor)
+            if !model.hasTor {
+                if model.status.torIncluded {
+                    Button("Install Tor…") { model.askedToInstallTor = true }
+                        .buttonStyle(.link).font(.caption).disabled(model.working != nil)
+                } else {
+                    Text("Tor is not installed. The installer on the localdns page on GitHub includes it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } else if model.status.torInstalled && !model.status.tor {
+                Button("Remove Tor", action: model.removeTor)
+                    .buttonStyle(.link).font(.caption).disabled(model.working != nil)
+            }
+        }
+        .confirmationDialog("Install Tor?", isPresented: $model.askedToInstallTor) {
+            Button("Install Tor", action: model.installTor)
+        } message: {
+            Text(torExplanation)
+        }
         row("Block ads and trackers", blockingDetail, model.status.blockAds, model.setBlocking)
         row("Check signatures here (DNSSEC)", "Not even the DNS provider can change signed domains. More requests.",
             model.status.dnssec, model.setChecking)
@@ -1100,8 +1140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             item.view = row
             menu.addItem(item)
         }
-        func toggle(_ title: String, _ on: Bool, _ change: @escaping (Bool) -> Void) {
-            add(MenuRow(title: title, on: on, enabled: free) { change(!on) }, title)
+        func toggle(_ title: String, _ on: Bool, possible: Bool = true, _ change: @escaping (Bool) -> Void) {
+            add(MenuRow(title: title, on: on, enabled: free && possible) { change(!on) }, title)
         }
         if let working = model.working {
             add(MenuRow(light: .systemYellow, title: working + "…"), "state")
@@ -1110,7 +1150,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         menu.addItem(.separator())
         toggle("Turn On", on, model.setRunning)
-        toggle("Use Tor", status.tor, model.setTor)
+        toggle("Use Tor", status.tor, possible: model.hasTor, model.setTor)
         toggle("Use DNSSEC", status.dnssec, model.setChecking)
         toggle("Block Ads", status.blockAds, model.setBlocking)
         menu.addItem(.separator())
@@ -1331,7 +1371,7 @@ enum Main {
                 print("self-test OK")
             case "--status": // shows that the app understands the installed command
                 let status = try Status.parse(run(tool, ["status", "--json"]))
-                print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) lists=\(status.blockLists.count) remember=\(status.rememberSeconds) queries=\(status.stats?.queries ?? -1) sent=\(status.stats?.sent ?? -1) sites=\(status.activity?.sites.count ?? -1) memory=\(status.stats?.usage.memoryBytes ?? -1)")
+                print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) tor_included=\(status.torIncluded) tor_installed=\(status.torInstalled) lists=\(status.blockLists.count) remember=\(status.rememberSeconds) queries=\(status.stats?.queries ?? -1) sent=\(status.stats?.sent ?? -1) sites=\(status.activity?.sites.count ?? -1) memory=\(status.stats?.usage.memoryBytes ?? -1)")
             case "--test-update": // as if this version was installed; downloads, but installs nothing
                 Task {
                     do {

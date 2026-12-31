@@ -6,6 +6,10 @@ USE ON A LOCAL MACHINE THAT I OWN. THE CODE AND THIS README ARE WRITTEN BY AI, A
 THE README READS LIKE AI WRITING FOR AI. I JUST SAY "AI, BUILD ME SOMETHING". USE AT
 YOUR OWN RISK.*
 
+**This is not a paid product, and it comes without any warranty. Security is the
+responsibility of whoever uses it**, including checking whether it is right for them
+and installing updates.
+
 **Not open source.** All rights reserved. Using it needs permission: see
 [LICENSE](LICENSE).
 
@@ -40,7 +44,10 @@ For macOS 13 or newer, on Apple and Intel Macs. No Terminal needed:
    signpost in the menu bar.
 
 In the app, the **localdns** menu next to the Apple menu has **Check for Updates…**
-and **Uninstall localdns…**. Using Tor also needs Tor itself: `brew install tor`.
+and **Uninstall localdns…**. The installer
+includes Tor's network program, not Tor Browser. It does nothing unless you click
+**Install Tor…** in the app, and even then it stays off until you turn on **Send
+lookups through Tor**. If you do not want Tor, ignore it.
 
 ## Try it
 
@@ -226,12 +233,26 @@ Tor hides your address from the DNS provider and makes new lookups much slower.
 It is off unless you choose it:
 
 ```bash
-brew install tor && brew services start tor
-sudo localdns setup        # asks; or: sudo localdns tor on
+sudo localdns tor install  # if you used the downloaded installer
+brew install tor && brew services start tor  # otherwise
+sudo localdns tor on
 ```
 
 Then restart as above. Go back with `sudo localdns tor off`. To try it for one
 run only, use `--tor`. If Tor is down, lookups fail; they never go out directly.
+
+Only lookups go through Tor. Websites still see your address. Some workplaces and
+countries do not allow Tor; whether you may use it is your responsibility.
+
+The downloaded installer includes the network program from the
+[Tor Project](https://torproject.org)'s Tor Expert Bundle, unmodified apart from
+joining the versions for Apple and Intel Macs. It runs as `nobody`, only while
+localdns is on and set to use Tor. If another Tor already runs, localdns uses that
+one. Its licenses are in `/Library/PrivilegedHelperTools/localdns-tor`, and its
+source code is in `tor-source.tar` with each release. A weekly check tells the
+maintainer about new versions. localdns is not endorsed or sponsored by, or
+affiliated with, the Tor Project. Tor is a trademark of The Tor Project; all rights
+reserved.
 
 ### The cache after a restart
 
@@ -289,6 +310,12 @@ write to Redis can redirect any site.
 
 `make check` runs formatting, vet and tests; `make race` and `make fuzz` do more.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Changes in 0.7.0
+
+- The installer includes Tor's network program (not Tor Browser). It does nothing
+  until you install it in the app and turn it on.
+- Without Tor, the switch for it is off limits instead of failing.
 
 ## Changes in 0.6.0
 

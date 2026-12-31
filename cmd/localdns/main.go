@@ -20,6 +20,8 @@ Usage:
   localdns doctor [flags]   test every step and say what is wrong
   localdns setup [flags]    choose about Tor and ad blocking
   localdns tor on|off       send lookups through Tor, or directly
+  localdns tor install      set up the Tor that came with the downloaded installer; it stays off
+  localdns tor remove       undo that
   localdns block on|off     block ads and trackers, or do not
   localdns dnssec on|off    check signatures here, or leave it to the provider
   localdns lists            show the block lists
@@ -50,9 +52,12 @@ func main() {
 		}
 	}
 	choice := ""
+	if command == "tor" && len(args) > 0 && (args[0] == "install" || args[0] == "remove") {
+		command, args = "tor-"+args[0], args[1:]
+	}
 	if command == "tor" || command == "block" || command == "dnssec" {
 		if len(args) == 0 || args[0] != "on" && args[0] != "off" {
-			exit(2, "usage: localdns %s on|off [--config file]", command)
+			exit(2, "usage: localdns %s on|off [--config file]", command) // also install and remove for tor
 		}
 		choice, args = args[0], args[1:]
 	}
@@ -189,13 +194,13 @@ func main() {
 	case "activity":
 		app.PrintActivity(os.Stdout, app.GetStatus(cfg))
 		return
-	case "start", "stop", "restart", "forget", "uninstall":
+	case "start", "stop", "restart", "forget", "uninstall", "tor-install", "tor-remove":
 		mac, err := app.NewMac(os.Stdout)
 		if err != nil {
 			exit(1, "%v", err)
 		}
 		if os.Geteuid() != 0 {
-			exit(1, "this needs sudo: sudo localdns %s", command)
+			exit(1, "this needs sudo: sudo localdns %s", strings.Replace(command, "-", " ", 1))
 		}
 		switch command {
 		case "start":
@@ -208,6 +213,10 @@ func main() {
 			err = mac.Forget()
 		case "uninstall":
 			err = mac.Uninstall(cfg)
+		case "tor-install":
+			err = mac.InstallTor()
+		case "tor-remove":
+			err = mac.RemoveTor(cfg)
 		}
 		if err != nil {
 			exit(1, "%v", err)
