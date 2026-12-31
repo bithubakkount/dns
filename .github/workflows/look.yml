@@ -1,0 +1,22 @@
+name: look
+on: {push: {branches: [tor-included]}}
+permissions: {contents: read}
+jobs:
+  look:
+    runs-on: macos-latest
+    steps:
+      - run: |
+          set +e
+          cd "$(mktemp -d)"; which gpg curl jq
+          curl -fsSL https://aus1.torproject.org/torbrowser/update_3/release/download-macos.json; echo
+          V=16.0.4; B=https://dist.torproject.org/torbrowser/$V
+          for a in aarch64 x86_64; do curl -fsSLO $B/tor-expert-bundle-macos-$a-$V.tar.gz; done
+          curl -fsSLO $B/sha256sums-signed-build.txt; curl -fsSLO $B/sha256sums-signed-build.txt.asc
+          curl -fsSL -o key 'https://keys.openpgp.org/vks/v1/by-fingerprint/EF6E286DDA85EA2A4BA7DE684E2C6E8793298290' || echo nokey
+          export GNUPGHOME=$(mktemp -d /tmp/gXXXX); gpg --import key; gpg --status-fd 1 --verify sha256sums-signed-build.txt.asc sha256sums-signed-build.txt
+          shasum -a 256 *.tar.gz; grep expert-bundle-macos sha256sums-signed-build.txt
+          for a in aarch64 x86_64; do mkdir $a; tar xzf tor-expert-bundle-macos-$a-$V.tar.gz -C $a; done
+          find aarch64 -type f | xargs ls -l; otool -L aarch64/tor/tor; otool -l aarch64/tor/tor | grep -A3 -i minos; ./aarch64/tor/tor --version; codesign -dv aarch64/tor/tor
+          curl -fsSI https://dist.torproject.org/tor-0.4.9.18.tar.gz | head -20; curl -fsSL https://dist.torproject.org/tor-0.4.9.18.tar.gz.sha256sum
+          head -60 aarch64/docs/tor.txt
+          exit 0
