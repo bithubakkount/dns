@@ -27,6 +27,7 @@ Usage:
   localdns remember <time>  keep answers at least this long, such as 1h
   localdns activity         show how lookups were answered
   localdns activity on|off  also count them per website, or do not
+  localdns usage            show memory, processor, disk and internet use
   localdns status [--json]  show whether it runs and how it is set up
 
 On macOS, once installed (with sudo):
@@ -42,7 +43,7 @@ func main() {
 	args, command := os.Args[1:], "run"
 	if len(args) > 0 {
 		switch args[0] {
-		case "run", "doctor", "setup", "tor", "block", "dnssec", "lists", "status", "start", "stop", "restart", "remember", "activity", "forget":
+		case "run", "doctor", "setup", "tor", "block", "dnssec", "lists", "status", "start", "stop", "restart", "remember", "activity", "forget", "usage":
 			command, args = args[0], args[1:]
 		}
 	}
@@ -176,6 +177,9 @@ func main() {
 		return
 	case "status":
 		app.PrintStatus(os.Stdout, app.GetStatus(cfg), *asJSON)
+		return
+	case "usage":
+		app.PrintUsage(os.Stdout, app.GetStatus(cfg))
 		return
 	case "activity":
 		app.PrintActivity(os.Stdout, app.GetStatus(cfg))

@@ -260,6 +260,9 @@ func (s *Server) forget() {
 	s.tally.reset()
 	s.sent.Store(0)
 	s.activity.reset()
+	s.directTime.reset()
+	s.torTime.reset()
+	s.saveTimes()
 	s.since.Store(time.Now().Unix())
 	s.logger.Info("cache cleared")
 }

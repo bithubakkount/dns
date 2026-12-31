@@ -59,7 +59,8 @@ your DNS settings only once localdns is answering.
 
 The installer puts **localdns** in your Applications folder. It switches localdns
 on and off, turns Tor and ad blocking on and off, manages block lists, sets how
-long answers are kept, and shows how lookups were answered. Every change asks for your password, because it affects the whole Mac.
+long answers are kept, and shows how lookups were answered and what localdns
+itself uses. Every change asks for your password, because it affects the whole Mac.
 
 The same from Terminal:
 
@@ -72,6 +73,7 @@ sudo localdns lists add https://example.com/list.txt     # or remove
 sudo localdns restart            # apply the changes
 sudo localdns remember 1h        # keep answers at least this long
 sudo localdns forget             # clear all remembered answers
+localdns usage                   # memory, processor, disk, internet, and lookup time with and without Tor
 localdns activity                # what was answered from memory, blocked, sent out
 localdns status
 ```

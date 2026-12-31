@@ -147,6 +147,7 @@ func (s *Server) openCacheFile() {
 			s.restoreBlockLists()
 		}
 	}
+	s.restoreTimes(path)
 	f, err := openCacheFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) && path == defaultCacheFile() {
@@ -187,6 +188,7 @@ func (s *Server) keepCacheFile(ctx context.Context) {
 			if n := s.cache.changes.Load(); n != saved {
 				saved = n
 				s.saveCache()
+				s.saveTimes()
 			}
 		}
 	}

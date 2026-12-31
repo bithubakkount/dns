@@ -27,7 +27,26 @@ struct Answers: Decodable {
     var refused = 0
 }
 
+struct LookupTime: Decodable {
+    var ms: Double
+    var count: Int
+}
+
+struct Usage: Decodable {
+    var memoryBytes: Int64
+    var cpuPercent: Double
+    var diskBytes: Int64
+    var receivedBytes: Int64
+    var sentBytes: Int64
+    var answersInMemory: Int
+    var memoryAnswerMs: Double
+    var lookupDirect: LookupTime
+    var lookupTor: LookupTime
+}
+
 struct Stats: Decodable {
+    var uptimeSeconds: Int
+    var usage: Usage
     var since: Double
     var queries: Int
     var sent: Int
@@ -153,6 +172,7 @@ func isTorInstalled() -> Bool {
 enum Tab: String, CaseIterable {
     case settings = "Settings"
     case activity = "Activity"
+    case usage = "Usage"
 }
 
 @MainActor
@@ -292,6 +312,7 @@ struct ContentView: View {
         switch model.tab {
         case .settings: settings
         case .activity: ActivityView(model: model)
+        case .usage: UsageView(model: model)
         }
         if let problem = model.problem {
             Text(problem).font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -427,6 +448,59 @@ struct ContentView: View {
     private var blockingDetail: String {
         guard model.status.blockAds, let stats = model.status.stats else { return "Uses the lists below." }
         return "\(stats.answers.blocked.formatted()) blocked so far."
+    }
+}
+
+struct UsageView: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        if let stats = model.status.stats {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("What localdns uses").font(.subheadline.bold())
+                line("Memory", bytes(stats.usage.memoryBytes), "In use right now")
+                line("Processor", stats.usage.cpuPercent.formatted(.number.precision(.fractionLength(2))) + "%", "Average, of one core")
+                line("Disk", bytes(stats.usage.diskBytes), "Saved answers and block lists")
+                line("Downloaded", bytes(stats.usage.receivedBytes), "Answers and block lists")
+                line("Uploaded", bytes(stats.usage.sentBytes), "Questions")
+                Divider()
+                Text("What you get").font(.subheadline.bold())
+                line("Answer from memory", milliseconds(stats.usage.memoryAnswerMs), "Average time")
+                line("Looked up without Tor", milliseconds(stats.usage.lookupDirect.ms), lookups(stats.usage.lookupDirect))
+                line("Looked up through Tor", milliseconds(stats.usage.lookupTor.ms), lookups(stats.usage.lookupTor))
+                line("Answers in memory", stats.usage.answersInMemory.formatted(), "Ready to use")
+                Text("Counted since localdns last started, \(running(stats.uptimeSeconds)) ago. The two lookup times are kept when you switch Tor on or off.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text("localdns is off, so it uses nothing.").foregroundStyle(.secondary)
+        }
+    }
+
+    private func line(_ title: String, _ value: String, _ detail: String) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(value).font(.title3).monospacedDigit()
+        }
+    }
+
+    private func lookups(_ time: LookupTime) -> String {
+        time.count == 0 ? "Nothing measured yet" : "Average of \(time.count.formatted())"
+    }
+
+    private func bytes(_ count: Int64) -> String { count.formatted(.byteCount(style: .file)) }
+
+    private func milliseconds(_ time: Double) -> String {
+        time == 0 ? "–" : time.formatted(.number.precision(.fractionLength(time < 10 ? 2 : 0))) + " ms"
+    }
+
+    private func running(_ seconds: Int) -> String {
+        Duration.seconds(max(60, seconds)).formatted(.units(allowed: [.days, .hours, .minutes], width: .wide, maximumUnitCount: 2))
     }
 }
 
@@ -613,7 +687,7 @@ enum Main {
                 print("self-test OK")
             case "--status": // shows that the app understands the installed command
                 let status = try Status.parse(run(tool, ["status", "--json"]))
-                print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) lists=\(status.blockLists.count) remember=\(status.rememberSeconds) queries=\(status.stats?.queries ?? -1) sent=\(status.stats?.sent ?? -1) sites=\(status.activity?.sites.count ?? -1)")
+                print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) lists=\(status.blockLists.count) remember=\(status.rememberSeconds) queries=\(status.stats?.queries ?? -1) sent=\(status.stats?.sent ?? -1) sites=\(status.activity?.sites.count ?? -1) memory=\(status.stats?.usage.memoryBytes ?? -1)")
             case "--icon":
                 NSApplication.shared.setActivationPolicy(.prohibited)
                 try savePicture(of: Icon(), to: arguments[2])
@@ -625,6 +699,9 @@ enum Main {
                     blockLists: ["https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts", "https://example.com/more.txt"],
                     rememberSeconds: 3600, recordNames: true,
                     stats: Stats(
+                        uptimeSeconds: 40_000,
+                        usage: Usage(memoryBytes: 41_000_000, cpuPercent: 0.07, diskBytes: 3_400_000, receivedBytes: 9_100_000, sentBytes: 1_300_000,
+                                     answersInMemory: 2210, memoryAnswerMs: 0.09, lookupDirect: LookupTime(ms: 21, count: 640), lookupTor: LookupTime(ms: 310, count: 564)),
                         since: 1_798_600_000, queries: 9812, sent: 1204,
                         answers: Answers(fromMemory: 7340, asked: 1015, blocked: 1302, local: 143, failed: 12),
                         blockLists: [
@@ -642,7 +719,7 @@ enum Main {
                             KindActivity(kind: "Images", questions: 940, sent: 120),
                             KindActivity(kind: "Fonts", questions: 410, sent: 12),
                         ]))
-                if arguments.count > 3 { model.tab = .activity }
+                if arguments.count > 3 { model.tab = Tab(rawValue: arguments[3]) ?? .settings }
                 try savePicture(of: ContentView(model: model).background(Color(nsColor: .windowBackgroundColor)), to: arguments[2])
             default:
                 DesktopApp.main()
