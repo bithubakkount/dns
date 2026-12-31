@@ -35,6 +35,8 @@ On macOS, once installed (with sudo):
   localdns stop             go back to the previous DNS servers and stop it
   localdns restart          apply changed settings
   localdns forget           clear all remembered answers
+  localdns uninstall        put your previous DNS back and remove localdns, the app and
+                            all settings
 
 Flags:
 `
@@ -43,7 +45,7 @@ func main() {
 	args, command := os.Args[1:], "run"
 	if len(args) > 0 {
 		switch args[0] {
-		case "run", "doctor", "setup", "tor", "block", "dnssec", "lists", "status", "start", "stop", "restart", "remember", "activity", "forget", "usage":
+		case "run", "doctor", "setup", "tor", "block", "dnssec", "lists", "status", "start", "stop", "restart", "remember", "activity", "forget", "usage", "uninstall":
 			command, args = args[0], args[1:]
 		}
 	}
@@ -162,6 +164,9 @@ func main() {
 		}
 	})
 	cfg, err := app.LoadConfig(path, overrides...)
+	if err != nil && command == "uninstall" { // a broken settings file must not prevent it
+		cfg, err = app.LoadConfig("")
+	}
 	if err != nil {
 		exit(1, "config: %v", err)
 	}
@@ -184,7 +189,7 @@ func main() {
 	case "activity":
 		app.PrintActivity(os.Stdout, app.GetStatus(cfg))
 		return
-	case "start", "stop", "restart", "forget":
+	case "start", "stop", "restart", "forget", "uninstall":
 		mac, err := app.NewMac(os.Stdout)
 		if err != nil {
 			exit(1, "%v", err)
@@ -201,6 +206,8 @@ func main() {
 			err = mac.Restart(cfg)
 		case "forget":
 			err = mac.Forget()
+		case "uninstall":
+			err = mac.Uninstall(cfg)
 		}
 		if err != nil {
 			exit(1, "%v", err)

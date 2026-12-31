@@ -1,5 +1,5 @@
 APP=localdns
-VERSION?=0.4.0
+VERSION?=0.5.0
 LDFLAGS=-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)
 PLATFORMS=darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 

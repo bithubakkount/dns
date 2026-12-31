@@ -207,10 +207,20 @@ jobs:
           localdns usage
           # The times without Tor must have survived the switch.
           test "$(localdns status --json | python3 -c 'import json,sys; u=json.load(sys.stdin)["stats"]["usage"]; print(u["lookup_direct"]["count"] > 1 and u["lookup_tor"]["count"] > 0)')" = True
+      - name: Picture
+        run: |
+          pkill -x localdns-app; /Applications/localdns.app/Contents/MacOS/localdns-app --open-menu &
+          sleep 9; screencapture -x /tmp/a.png; pkill -9 -x localdns-app
+          sips -Z 1900 /tmp/a.png >/dev/null; echo "PNG1 $(base64 -i /tmp/a.png | tr -d '\n')"
       - name: Uninstalling leaves working DNS
         run: |
           sh scripts/uninstall.sh
+          test -e /etc/localdns/localdns.yaml
+          sh scripts/install-macos.sh --no-tor && curl -fsS -o /dev/null https://example.com
+          # The same as the button in the app, which leaves nothing.
+          sudo localdns uninstall
           sleep 2
+          test ! -e /etc/localdns && test ! -e /var/db/localdns && test ! -e /Library/LaunchDaemons/io.github.bithubakkount.localdns.plist && test ! -e /var/log/localdns.log
           test ! -e /Library/PrivilegedHelperTools/localdns && test ! -e /Applications/localdns.app
           networksetup -getdnsservers Ethernet | tee /dev/stderr | grep -v 127.0.0.1
           curl -fsS -o /dev/null https://example.org
