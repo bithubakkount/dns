@@ -219,6 +219,7 @@ final class Model: ObservableObject {
     @Published var newList = ""
     @Published var tab = Tab.settings
     @Published var askedToForget = false
+    @Published var askedToUninstall = false
 
     func refresh() async {
         guard FileManager.default.isExecutableFile(atPath: tool) else {
@@ -236,14 +237,14 @@ final class Model: ObservableObject {
         }
     }
 
-    func perform(_ what: String, _ commands: [[String]], startTorFirst: Bool = false) {
+    func perform(_ what: String, _ commands: [[String]], startTorFirst: Bool = false, then done: (() -> Void)? = nil) {
         guard working == nil else { return }
         working = what
         problem = nil
         Task {
             do {
                 if startTorFirst { try await startTor() }
-                _ = try await Task.detached { try runAsRoot(commands) }.value
+                if try await Task.detached(operation: { try runAsRoot(commands) }).value { done?() }
             } catch let failure as Failure {
                 problem = failure.message
             } catch {
@@ -296,6 +297,13 @@ final class Model: ObservableObject {
 
     func forget() {
         perform("Forgetting all answers", [["forget"]])
+    }
+
+    func uninstall() {
+        perform("Removing localdns", [["uninstall"]]) {
+            if let own = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: own) }
+            NSApplication.shared.terminate(nil)
+        }
     }
 
     func addList(_ source: String) {
@@ -393,6 +401,16 @@ struct ContentView: View {
                 ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
+        HStack {
+            Text("Version \(model.status.version)").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button("Uninstall…") { model.askedToUninstall = true }.disabled(model.working != nil)
+        }
+        .confirmationDialog("Remove localdns from this Mac?", isPresented: $model.askedToUninstall) {
+            Button("Uninstall", role: .destructive, action: model.uninstall)
+        } message: {
+            Text("Your previous DNS servers are put back first. Then localdns, its settings and this app are removed. The project folder stays.")
         }
     }
 
@@ -878,6 +896,66 @@ struct Spreadsheet: NSViewRepresentable {
 
 // MARK: - Start
 
+/// One line of the dropdown: a light with a text, or a switch. Drawn here,
+/// because menus only offer check marks and turn system switches gray.
+final class MenuRow: NSView {
+    private let title: String
+    private let light: NSColor?
+    let on: Bool
+    private let enabled: Bool
+    private let action: () -> Void
+
+    init(light: NSColor, title: String) {
+        (self.title, self.light, on, enabled, action) = (title, light, false, false, {})
+        super.init(frame: NSRect(x: 0, y: 0, width: 250, height: 28))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityValue(title)
+    }
+
+    init(title: String, on: Bool, enabled: Bool, action: @escaping () -> Void) {
+        (self.title, light, self.on, self.enabled, self.action) = (title, nil, on, enabled, action)
+        super.init(frame: NSRect(x: 0, y: 0, width: 250, height: 28))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.checkBox)
+        setAccessibilityLabel(title)
+        setAccessibilityValue(on ? 1 : 0)
+        setAccessibilityEnabled(enabled)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let middle = bounds.midY
+        var left: CGFloat = 14
+        if let light {
+            light.setFill()
+            NSBezierPath(ovalIn: NSRect(x: left, y: middle - 5, width: 10, height: 10)).fill()
+            left += 18
+        }
+        let font = light == nil ? NSFont.menuFont(ofSize: 0) : NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)
+        let color: NSColor = enabled || light != nil ? .labelColor : .disabledControlTextColor
+        let text = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
+        text.draw(at: NSPoint(x: left, y: middle - text.size().height / 2))
+        guard light == nil else { return }
+
+        let track = NSRect(x: bounds.maxX - 14 - 32, y: middle - 9, width: 32, height: 18)
+        (on ? NSColor.systemGreen : NSColor.systemGray).withAlphaComponent(enabled ? (on ? 1 : 0.5) : 0.25).setFill()
+        NSBezierPath(roundedRect: track, xRadius: 9, yRadius: 9).fill()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: on ? track.maxX - 16 : track.minX + 2, y: track.minY + 2, width: 14, height: 14)).fill()
+    }
+
+    override func mouseUp(with event: NSEvent) { _ = accessibilityPerformPress() }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard enabled else { return false }
+        enclosingMenuItem?.menu?.cancelTracking() // the password prompt needs the menu gone
+        action()
+        return true
+    }
+}
+
 /// The menu bar icon and the window. Closing the window leaves the icon.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
@@ -904,7 +982,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         Task {
             while true {
                 await model.refresh()
-                try? await Task.sleep(for: .seconds(window?.isVisible == true ? 5 : 30))
+                try? await Task.sleep(for: .seconds(window?.isVisible == true ? 5 : 10))
             }
         }
     }
@@ -962,22 +1040,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        let on = model.status.running && model.status.inUse
+        let status = model.status
+        let on = status.running && status.inUse
+        let free = model.installed && model.working == nil
         menu.removeAllItems()
-        let state = menu.addItem(withTitle: model.working.map { $0 + "…" } ?? (on ? "localdns is on" : "localdns is off"), action: nil, keyEquivalent: "")
-        state.isEnabled = false
+        func add(_ row: MenuRow, _ title: String) {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            row.autoresizingMask = .width
+            item.view = row
+            menu.addItem(item)
+        }
+        func toggle(_ title: String, _ on: Bool, _ change: @escaping (Bool) -> Void) {
+            add(MenuRow(title: title, on: on, enabled: free) { change(!on) }, title)
+        }
+        if let working = model.working {
+            add(MenuRow(light: .systemYellow, title: working + "…"), "state")
+        } else {
+            add(MenuRow(light: on ? .systemGreen : .systemGray, title: on ? "localdns is on" : "localdns is off"), "state")
+        }
         menu.addItem(.separator())
-        let connect = menu.addItem(withTitle: on ? "Disconnect" : "Connect", action: #selector(switchOnOrOff), keyEquivalent: "")
-        connect.target = self
-        connect.isEnabled = model.installed && model.working == nil
-        menu.addItem(withTitle: "More…", action: #selector(showWindow), keyEquivalent: "").target = self
+        toggle("Turn On", on, model.setRunning)
+        toggle("Use Tor", status.tor, model.setTor)
+        toggle("Use DNSSEC", status.dnssec, model.setChecking)
+        toggle("Block Ads", status.blockAds, model.setBlocking)
         menu.addItem(.separator())
-        let quit = menu.addItem(withTitle: "Quit This App", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        let more = menu.addItem(withTitle: "More…", action: #selector(showWindow), keyEquivalent: "")
+        more.target = self
+        more.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+        let quit = menu.addItem(withTitle: "Quit App", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quit.toolTip = "Only removes this icon. localdns stays as it is."
         Task { await model.refresh() }
     }
-
-    @objc private func switchOnOrOff() { model.setRunning(!(model.status.running && model.status.inUse)) }
 
     private func mainMenu() -> NSMenu {
         func menu(_ title: String, _ items: [(String, Selector, String)]) -> NSMenuItem {
@@ -1020,7 +1113,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         try expect(icon?.isVisible == true && icon?.button?.image != nil, "no menu bar icon")
         menuNeedsUpdate(menu)
         let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        try expect(titles.count == 4 && ["Connect", "Disconnect"].contains(titles[1]) && titles[2] == "More…", "menu is \(titles)")
+        try expect(titles == ["state", "Turn On", "Use Tor", "Use DNSSEC", "Block Ads", "More…", "Quit App"], "menu is \(titles)")
+        let shown = menu.items.compactMap { $0.view as? MenuRow }.dropFirst().map(\.on)
+        let status = model.status
+        try expect(shown == [status.running && status.inUse, status.tor, status.dnssec, status.blockAds], "switches show \(shown)")
+        var pressed = 0
+        _ = MenuRow(title: "x", on: false, enabled: true) { pressed += 1 }.accessibilityPerformPress()
+        _ = MenuRow(title: "x", on: false, enabled: false) { pressed += 10 }.accessibilityPerformPress()
+        try expect(pressed == 1, "switches do not react as they should")
 
         window.performClose(nil)
         await settle()

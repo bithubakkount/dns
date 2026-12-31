@@ -210,7 +210,12 @@ jobs:
       - name: Uninstalling leaves working DNS
         run: |
           sh scripts/uninstall.sh
+          test -e /etc/localdns/localdns.yaml
+          sh scripts/install-macos.sh --no-tor && curl -fsS -o /dev/null https://example.com
+          # The same as the button in the app, which leaves nothing.
+          sudo localdns uninstall
           sleep 2
+          test ! -e /etc/localdns && test ! -e /var/db/localdns && test ! -e /Library/LaunchDaemons/io.github.bithubakkount.localdns.plist && test ! -e /var/log/localdns.log
           test ! -e /Library/PrivilegedHelperTools/localdns && test ! -e /Applications/localdns.app
           networksetup -getdnsservers Ethernet | tee /dev/stderr | grep -v 127.0.0.1
           curl -fsS -o /dev/null https://example.org

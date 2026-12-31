@@ -174,6 +174,41 @@ func TestMacStopWithoutRecord(t *testing.T) {
 	f.want(t, "dns Wi-Fi Empty", "unload", "disable")
 }
 
+func TestMacUninstall(t *testing.T) {
+	f, m, _ := newFakeMac(t)
+	dir := t.TempDir()
+	tool, app := filepath.Join(dir, "localdns"), filepath.Join(dir, "localdns.app")
+	put := func() {
+		if err := errors.Join(os.WriteFile(tool, nil, 0o755), os.MkdirAll(filepath.Join(app, "Contents"), 0o755)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.installed = []string{tool, app, filepath.Join(dir, "never-existed")}
+	cfg := macConfig(t)
+	put()
+	if err := m.Start(cfg, "Wi-Fi"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The Mac still depends on localdns, so nothing may go.
+	f.fail = "networksetup -setdnsservers"
+	if m.Uninstall(cfg) == nil {
+		t.Error("no error")
+	}
+	if _, err := os.Stat(tool); err != nil || !f.loaded {
+		t.Errorf("removed although the DNS servers could not be restored: %v", err)
+	}
+
+	f.fail = ""
+	if err := m.Uninstall(cfg); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := os.ReadDir(dir)
+	if len(left) != 0 || f.loaded || f.dns["Wi-Fi"] == "127.0.0.1" {
+		t.Errorf("left %v, running %v, DNS %q", left, f.loaded, f.dns["Wi-Fi"])
+	}
+}
+
 func TestMacRestart(t *testing.T) {
 	f, m, _ := newFakeMac(t)
 	if err := m.Restart(macConfig(t)); err != nil {

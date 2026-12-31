@@ -58,7 +58,8 @@ points your current connection at it, and runs `localdns doctor`. It changes
 your DNS settings only once localdns is answering.
 
 - Update: `git pull && sh scripts/install-macos.sh`
-- Remove: `sh scripts/uninstall.sh` puts your previous DNS servers back
+- Remove: `sudo localdns uninstall`, or the button in the app's Settings. It puts
+  your previous DNS servers back. `sh scripts/uninstall.sh` keeps your settings.
 
 ### The app
 
@@ -67,8 +68,9 @@ on and off, turns Tor and ad blocking on and off, manages block lists, sets how
 long answers are kept, and shows how lookups were answered and what localdns
 itself uses. Every change asks for your password, because it affects the whole Mac.
 
-Closing the window leaves an icon in the menu bar. Its menu connects and
-disconnects, and **More…** opens the window again. The list of websites is in a
+Closing the window leaves an icon in the menu bar. Its menu shows
+whether localdns is on and has switches for localdns, Tor, ad blocking and DNSSEC.
+**More…** opens the window again. The list of websites is in a
 drawer on the right, and Settings has a light and a dark mode.
 
 The same from Terminal:
@@ -271,6 +273,14 @@ write to Redis can redirect any site.
 
 `make check` runs formatting, vet and tests; `make race` and `make fuzz` do more.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Changes in 0.5.0
+
+- The app has a menu bar icon with the main switches, a sortable list of websites
+  in a drawer, and a light and a dark mode. Closing the window leaves the icon.
+- New: `localdns usage` and a Usage tab, with lookup times with and without Tor.
+- New: `sudo localdns uninstall`, also a button in the app's Settings.
+- No longer under the MIT License.
 
 ## Changes in 0.4.0
 

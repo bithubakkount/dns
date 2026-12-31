@@ -22,6 +22,8 @@ const (
 	macService  = "system/io.github.bithubakkount.localdns"
 	macPlist    = "/Library/LaunchDaemons/io.github.bithubakkount.localdns.plist"
 	macPrevious = "/etc/localdns/previous-dns"
+	macTool     = "/Library/PrivilegedHelperTools/localdns"
+	macApp      = "/Applications/localdns.app"
 	automatic   = "Empty" // what networksetup calls "whatever the network says"
 )
 
@@ -40,12 +42,13 @@ var systemTools = map[string]string{
 // settings. The two belong together: a Mac that is still pointed at a stopped
 // localdns has no working DNS.
 type Mac struct {
-	Out      io.Writer
-	previous string // file with the DNS servers from before, per network service
-	plist    string
-	run      func(name string, args ...string) (string, error)
-	probe    func(cfg Config, name string) error
-	pause    time.Duration
+	Out       io.Writer
+	previous  string // file with the DNS servers from before, per network service
+	plist     string
+	run       func(name string, args ...string) (string, error)
+	probe     func(cfg Config, name string) error
+	pause     time.Duration
+	installed []string // everything that Uninstall removes
 }
 
 // NewMac returns the controls for this computer, or an error elsewhere.
@@ -54,6 +57,7 @@ func NewMac(out io.Writer) (*Mac, error) {
 		return nil, errors.New("start, stop and restart are only available on macOS")
 	}
 	return &Mac{Out: out, previous: macPrevious, plist: macPlist, pause: time.Second, probe: probe,
+		installed: []string{macPlist, macTool, "/usr/local/bin/localdns", "/var/db/localdns", "/var/log/localdns.log", "/etc/localdns", macApp},
 		run: func(name string, args ...string) (string, error) {
 			b, err := exec.Command(systemTools[name], args...).CombinedOutput()
 			return strings.TrimSpace(string(b)), err
@@ -190,6 +194,24 @@ func (m *Mac) Stop(cfg Config) error {
 		return fmt.Errorf("launchctl disable: %s", out)
 	}
 	m.say("localdns is stopped")
+	return nil
+}
+
+// Uninstall puts the previous DNS servers back and removes localdns, its
+// settings and the app. If the DNS servers cannot be put back, it removes
+// nothing, because localdns is then still needed.
+func (m *Mac) Uninstall(cfg Config) error {
+	if err := m.Stop(cfg); err != nil {
+		return err
+	}
+	var errs []error
+	for _, path := range m.installed {
+		errs = append(errs, os.RemoveAll(path))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	m.say("localdns is removed")
 	return nil
 }
 
