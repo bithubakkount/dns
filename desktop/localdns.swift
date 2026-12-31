@@ -4,6 +4,7 @@
 // root, and macOS asks for a password each time.
 
 import AppKit
+import Combine
 import SwiftUI
 
 /// The installed command. Only root can replace it, so it is safe to run as root.
@@ -175,8 +176,40 @@ enum Tab: String, CaseIterable {
     case usage = "Usage"
 }
 
+/// What the spreadsheet of websites lists.
+enum Sheet: String, CaseIterable {
+    case websites = "Websites"
+    case names = "Full names"
+    case kinds = "Kinds"
+}
+
+enum Appearance: String, CaseIterable {
+    case system = "Same as Mac"
+    case light = "Light"
+    case dark = "Dark"
+
+    var look: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 @MainActor
 final class Model: ObservableObject {
+    @Published var drawer = false
+    @Published var sheet = Sheet.websites
+    @Published var filter = ""
+    @Published var appearance = Appearance(rawValue: UserDefaults.standard.string(forKey: "appearance") ?? "") ?? .system {
+        didSet {
+            UserDefaults.standard.set(appearance.rawValue, forKey: "appearance")
+            NSApplication.shared.appearance = appearance.look
+        }
+    }
+    /// Called when a change failed, which must be seen even with the window closed.
+    var onFailure: () -> Void = {}
     @Published var status = Status()
     @Published var installed = true
     @Published var working: String?
@@ -217,6 +250,7 @@ final class Model: ObservableObject {
                 problem = error.localizedDescription
             }
             working = nil
+            if problem != nil { onFailure() }
             await refresh()
         }
     }
@@ -278,13 +312,30 @@ final class Model: ObservableObject {
 struct ContentView: View {
     @ObservedObject var model: Model
 
+    static let width: CGFloat = 460
+    static let drawerWidth: CGFloat = 620
+
+    private var open: Bool { model.drawer && model.installed }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if model.installed { controls } else { notInstalled }
         }
         .padding(20)
-        .frame(width: 460)
+        .frame(width: Self.width)
         .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: open ? 480 : 0, alignment: .top)
+        .frame(width: open ? Self.width + Self.drawerWidth : Self.width, alignment: .leading)
+        // On top, so that the drawer is exactly as high as the rest.
+        .overlay(alignment: .trailing) {
+            if open {
+                HStack(spacing: 0) {
+                    Divider()
+                    WebsitesView(model: model)
+                }
+                .frame(width: Self.drawerWidth)
+            }
+        }
     }
 
     private var notInstalled: some View {
@@ -305,10 +356,15 @@ struct ContentView: View {
             Spacer()
             toggle("localdns", model.status.running && model.status.inUse, model.setRunning).labelsHidden()
         }
-        Picker("View", selection: $model.tab) {
-            ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        HStack {
+            Picker("View", selection: $model.tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            Spacer()
+            Button { model.drawer.toggle() } label: { Label("Websites", systemImage: "sidebar.right") }
+                .help(model.drawer ? "Hide the list of websites" : "Show the list of websites")
         }
-        .pickerStyle(.segmented).labelsHidden()
         switch model.tab {
         case .settings: settings
         case .activity: ActivityView(model: model)
@@ -329,6 +385,15 @@ struct ContentView: View {
         lists
         Divider()
         memory
+        Divider()
+        HStack {
+            Text("Appearance")
+            Spacer()
+            Picker("Appearance", selection: $model.appearance) {
+                ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
     }
 
     private var memory: some View {
@@ -556,7 +621,7 @@ struct ActivityView: View {
         }
     }
 
-    @ViewBuilder private var names: some View {
+    private var names: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Count per website")
@@ -567,70 +632,424 @@ struct ActivityView: View {
             Toggle("Count per website", isOn: Binding(get: { model.status.recordNames }, set: model.setRecording))
                 .toggleStyle(.switch).labelsHidden().disabled(model.working != nil)
         }
-        if let activity = model.status.activity {
-            if activity.sites.isEmpty {
-                Text("Nothing yet.").font(.callout).foregroundStyle(.secondary)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        heading("Kind, guessed from the name")
-                        ForEach(activity.kinds, id: \.kind) { entry($0.kind, $0.questions, $0.sent) }
-                        heading("Website").padding(.top, 8)
-                        ForEach(activity.sites, id: \.site) { site in
-                            DisclosureGroup {
-                                ForEach(site.names, id: \.name) { name in
-                                    entry(name.name, name.questions, name.sent, note: name.blocked > 0 ? "Blocked" : name.kind)
-                                }
-                            } label: {
-                                entry(site.site, site.questions, site.sent)
-                            }
-                        }
-                    }
-                    .padding(.trailing, 14)
+    }
+}
+
+// MARK: - The drawer
+
+struct WebsitesView: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Picker("List", selection: $model.sheet) {
+                    ForEach(Sheet.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .frame(height: 260)
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Spacer()
+                TextField("Filter", text: $model.filter).textFieldStyle(.roundedBorder).frame(width: 180)
             }
+            if let activity = model.status.activity {
+                let rows = Self.rows(activity, model.sheet, model.filter)
+                Spreadsheet(columns: Self.columns(model.sheet), rows: rows)
+                Text("\(rows.count.formatted()) rows. Click a heading to sort. Copied rows can be pasted into Numbers or Excel."
+                    + (model.sheet == .kinds ? " Kinds are guessed from the names." : ""))
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 10) {
+                    Text(explanation).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if model.status.running && !model.status.recordNames {
+                        Button("Count per Website") { model.setRecording(true) }.disabled(model.working != nil)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(16)
+    }
+
+    private var explanation: String {
+        if !model.status.running { return "Nothing to show while localdns is off." }
+        if model.status.recordNames { return "Nothing yet." }
+        return "Websites are not counted now.\nThe list is never saved, and other programs on this Mac can read it."
+    }
+
+    static func columns(_ sheet: Sheet) -> [Column] {
+        let counts = [Column(title: "Questions", width: 75), Column(title: "From memory", width: 95),
+                      Column(title: "Blocked", width: 65), Column(title: "Sent out", width: 70)]
+        switch sheet {
+        case .websites: return [Column(title: "Website", width: 250)] + counts
+        case .names: return [Column(title: "Name", width: 190), Column(title: "Kind", width: 70)] + counts
+        case .kinds: return [Column(title: "Kind", width: 250), counts[0], counts[3]]
         }
     }
 
-    private func heading(_ title: String) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            Text("Questions").frame(width: 70, alignment: .trailing)
-            Text("Sent out").frame(width: 60, alignment: .trailing)
+    static func rows(_ activity: Activity, _ sheet: Sheet, _ filter: String) -> [[Cell]] {
+        let all: [[Cell]]
+        switch sheet {
+        case .websites:
+            all = activity.sites.map {
+                [.text($0.site), .number($0.questions), .number($0.fromMemory), .number($0.blocked), .number($0.sent)]
+            }
+        case .names:
+            all = activity.sites.flatMap(\.names).map {
+                [.text($0.name), .text($0.kind), .number($0.questions), .number($0.fromMemory), .number($0.blocked), .number($0.sent)]
+            }
+        case .kinds:
+            all = activity.kinds.map { [.text($0.kind), .number($0.questions), .number($0.sent)] }
         }
-        .font(.caption.bold()).foregroundStyle(.secondary)
+        let wanted = filter.trimmingCharacters(in: .whitespaces)
+        if wanted.isEmpty { return all }
+        return all.filter { row in
+            row.contains { if case .text(let text) = $0 { return text.localizedCaseInsensitiveContains(wanted) } else { return false } }
+        }
+    }
+}
+
+struct Column: Equatable {
+    var title: String
+    var width: CGFloat
+}
+
+enum Cell: Equatable {
+    case text(String)
+    case number(Int)
+
+    var shown: String {
+        switch self {
+        case .text(let text): return text
+        case .number(let number): return number.formatted()
+        }
     }
 
-    private func entry(_ title: String, _ questions: Int, _ sent: Int, note: String? = nil) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title).lineLimit(1).truncationMode(.middle).help(title)
-                if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
-            }
-            Spacer()
-            Text(questions.formatted()).monospacedDigit().frame(width: 70, alignment: .trailing)
-            Text(sent.formatted()).monospacedDigit().frame(width: 60, alignment: .trailing)
+    /// For other programs, so without separators in numbers.
+    var copied: String {
+        switch self {
+        case .text(let text): return text
+        case .number(let number): return String(number)
         }
+    }
+}
+
+/// Sorts by one column. Rows that are equal there are sorted by their name.
+func sorted(_ rows: [[Cell]], by column: Int, ascending: Bool) -> [[Cell]] {
+    func order(_ a: Cell, _ b: Cell) -> ComparisonResult {
+        switch (a, b) {
+        case (.number(let x), .number(let y)): return x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending)
+        default: return a.shown.localizedStandardCompare(b.shown)
+        }
+    }
+    return rows.sorted { a, b in
+        guard a.indices.contains(column), b.indices.contains(column) else { return false }
+        let result = order(a[column], b[column])
+        if result == .orderedSame { return order(a[0], b[0]) == .orderedAscending }
+        return result == (ascending ? .orderedAscending : .orderedDescending)
+    }
+}
+
+/// AppKit's table, because SwiftUI's has no lines between columns.
+final class CopyableTable: NSTableView {
+    var copiedText: () -> String = { "" }
+
+    @objc func copy(_ sender: Any?) {
+        guard !selectedRowIndexes.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(copiedText(), forType: .string)
+    }
+}
+
+struct Spreadsheet: NSViewRepresentable {
+    var columns: [Column]
+    var rows: [[Cell]]
+
+    @MainActor
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        var columns: [Column] = []
+        var unsorted: [[Cell]] = []
+        var rows: [[Cell]] = []
+
+        func show(_ new: Spreadsheet, in table: NSTableView) {
+            if new.columns != columns {
+                columns = new.columns
+                table.tableColumns.forEach(table.removeTableColumn)
+                for (index, column) in columns.enumerated() {
+                    let added = NSTableColumn(identifier: .init(String(index)))
+                    let isNumber = index > 0 && column.title != "Kind"
+                    added.title = column.title
+                    added.width = column.width
+                    added.minWidth = 50
+                    added.headerCell.alignment = isNumber ? .right : .left
+                    added.resizingMask = index == 0 ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+                    added.sortDescriptorPrototype = NSSortDescriptor(key: String(index), ascending: !isNumber)
+                    table.addTableColumn(added)
+                }
+                unsorted = new.rows
+                rows = []
+                let questions = columns.firstIndex { $0.title == "Questions" } ?? 0
+                table.sortDescriptors = [NSSortDescriptor(key: String(questions), ascending: false)]
+                sort(table)
+                table.sizeLastColumnToFit()
+            } else if new.rows != unsorted {
+                unsorted = new.rows
+                sort(table)
+            }
+        }
+
+        private func sort(_ table: NSTableView) {
+            let selected = table.selectedRowIndexes.filter(rows.indices.contains).map { rows[$0][0] }
+            let by = table.sortDescriptors.first
+            rows = sorted(unsorted, by: Int(by?.key ?? "") ?? 0, ascending: by?.ascending ?? true)
+            table.reloadData()
+            table.selectRowIndexes(IndexSet(rows.indices.filter { selected.contains(rows[$0][0]) }), byExtendingSelection: false)
+        }
+
+        func text(of indexes: IndexSet) -> String {
+            let head = columns.map(\.title).joined(separator: "\t")
+            return ([head] + indexes.filter(rows.indices.contains).map { rows[$0].map(\.copied).joined(separator: "\t") }).joined(separator: "\n")
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+        func tableView(_ tableView: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) { sort(tableView) }
+
+        func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+            guard let column, let index = Int(column.identifier.rawValue), rows.indices.contains(row), rows[row].indices.contains(index) else { return nil }
+            let cell = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? NSTableCellView ?? {
+                let new = NSTableCellView()
+                let label = NSTextField(labelWithString: "")
+                label.lineBreakMode = .byTruncatingMiddle
+                label.translatesAutoresizingMaskIntoConstraints = false
+                new.identifier = column.identifier
+                new.addSubview(label)
+                new.textField = label
+                NSLayoutConstraint.activate([
+                    label.leadingAnchor.constraint(equalTo: new.leadingAnchor, constant: 2),
+                    label.trailingAnchor.constraint(equalTo: new.trailingAnchor, constant: -2),
+                    label.centerYAnchor.constraint(equalTo: new.centerYAnchor),
+                ])
+                return new
+            }()
+            let value = rows[row][index]
+            cell.textField?.stringValue = value.shown
+            cell.toolTip = value.shown
+            if case .number = value {
+                cell.textField?.alignment = .right
+                cell.textField?.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+            } else {
+                cell.textField?.alignment = .left
+                cell.textField?.font = .systemFont(ofSize: NSFont.systemFontSize)
+            }
+            return cell
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let table = CopyableTable()
+        let coordinator = context.coordinator
+        table.style = .plain
+        table.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
+        table.usesAlternatingRowBackgroundColors = true
+        table.allowsMultipleSelection = true
+        table.allowsColumnReordering = false
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        table.rowHeight = 22
+        table.dataSource = coordinator
+        table.delegate = coordinator
+        table.copiedText = { [weak table, weak coordinator] in
+            guard let table, let coordinator else { return "" }
+            return coordinator.text(of: table.selectedRowIndexes)
+        }
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .lineBorder
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        if let table = scroll.documentView as? NSTableView { context.coordinator.show(self, in: table) }
     }
 }
 
 // MARK: - Start
 
-struct DesktopApp: App {
-    @StateObject private var model = Model()
+/// The menu bar icon and the window. Closing the window leaves the icon.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+    let model = Model()
+    private(set) var icon: NSStatusItem?
+    private(set) var window: NSWindow?
+    private var watching: Set<AnyCancellable> = []
 
-    var body: some Scene {
-        Window("localdns", id: "main") {
-            ContentView(model: model).task {
-                while !Task.isCancelled {
-                    await model.refresh()
-                    try? await Task.sleep(for: .seconds(5))
-                }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApplication.shared.appearance = model.appearance.look
+        NSApplication.shared.mainMenu = mainMenu()
+
+        let icon = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        icon.menu = menu
+        self.icon = icon
+        drawIcon(model.status)
+        model.$status.sink { [weak self] in self?.drawIcon($0) }.store(in: &watching)
+        model.onFailure = { [weak self] in self?.showWindow() }
+
+        showWindow()
+        Task {
+            while true {
+                await model.refresh()
+                try? await Task.sleep(for: .seconds(window?.isVisible == true ? 5 : 30))
             }
         }
-        .windowResizability(.contentSize)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Opened again, from the Dock or the Applications folder.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        showWindow()
+        return false
+    }
+
+    // MARK: The window
+
+    @objc func showWindow() {
+        if window == nil {
+            let host = NSHostingController(rootView: ContentView(model: model))
+            host.sizingOptions = [.preferredContentSize]
+            let new = NSWindow(contentViewController: host)
+            new.title = "localdns"
+            new.styleMask = [.titled, .closable, .miniaturizable]
+            new.isReleasedWhenClosed = false
+            new.delegate = self
+            new.center()
+            window = new
+        }
+        NSApplication.shared.setActivationPolicy(.regular)
+        window?.makeKeyAndOrderFront(nil)
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        Task { await model.refresh() }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        NSApplication.shared.setActivationPolicy(.accessory) // out of the Dock
+    }
+
+    /// The drawer must not open past the edge of the screen.
+    func windowDidResize(_ notification: Notification) {
+        guard let window, let screen = window.screen?.visibleFrame else { return }
+        let past = window.frame.maxX - screen.maxX
+        if past > 0 {
+            window.setFrameOrigin(NSPoint(x: max(screen.minX, window.frame.minX - past), y: window.frame.minY))
+        }
+    }
+
+    // MARK: The menu bar
+
+    private func drawIcon(_ status: Status) {
+        let on = status.running && status.inUse
+        let image = NSImage(systemSymbolName: on ? "signpost.right.fill" : "signpost.right", accessibilityDescription: on ? "localdns is on" : "localdns is off")
+        image?.isTemplate = true // black or white, whichever the menu bar needs
+        icon?.button?.image = image
+        icon?.button?.appearsDisabled = !on
+        icon?.button?.toolTip = on ? "localdns is on" : "localdns is off"
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        let on = model.status.running && model.status.inUse
+        menu.removeAllItems()
+        let state = menu.addItem(withTitle: model.working.map { $0 + "…" } ?? (on ? "localdns is on" : "localdns is off"), action: nil, keyEquivalent: "")
+        state.isEnabled = false
+        menu.addItem(.separator())
+        let connect = menu.addItem(withTitle: on ? "Disconnect" : "Connect", action: #selector(switchOnOrOff), keyEquivalent: "")
+        connect.target = self
+        connect.isEnabled = model.installed && model.working == nil
+        menu.addItem(withTitle: "More…", action: #selector(showWindow), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        let quit = menu.addItem(withTitle: "Quit This App", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+        quit.toolTip = "Only removes this icon. localdns stays as it is."
+        Task { await model.refresh() }
+    }
+
+    @objc private func switchOnOrOff() { model.setRunning(!(model.status.running && model.status.inUse)) }
+
+    private func mainMenu() -> NSMenu {
+        func menu(_ title: String, _ items: [(String, Selector, String)]) -> NSMenuItem {
+            let menu = NSMenu(title: title)
+            for (title, action, key) in items { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+            let item = NSMenuItem()
+            item.submenu = menu
+            return item
+        }
+        let main = NSMenu()
+        main.addItem(menu("localdns", [
+            ("Hide localdns", #selector(NSApplication.hide(_:)), "h"),
+            ("Quit localdns App", #selector(NSApplication.terminate(_:)), "q"),
+        ]))
+        main.addItem(menu("Edit", [
+            ("Undo", Selector(("undo:")), "z"),
+            ("Cut", #selector(NSText.cut(_:)), "x"),
+            ("Copy", #selector(NSText.copy(_:)), "c"),
+            ("Paste", #selector(NSText.paste(_:)), "v"),
+            ("Select All", #selector(NSText.selectAll(_:)), "a"),
+        ]))
+        main.addItem(menu("Window", [
+            ("Close", #selector(NSWindow.performClose(_:)), "w"),
+            ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+        ]))
+        return main
+    }
+
+    // MARK: Test
+
+    /// Uses the real window and menu, and changes nothing. CI runs it.
+    func windowTest() async throws {
+        func expect(_ ok: Bool, _ what: String) throws {
+            guard ok else { throw Failure(message: "window test: " + what) }
+        }
+        func settle() async { try? await Task.sleep(for: .seconds(1.5)) }
+        await settle()
+        guard let window, let menu = icon?.menu else { throw Failure(message: "window test: no window or icon") }
+        try expect(window.isVisible, "window not shown at start")
+        try expect(icon?.isVisible == true && icon?.button?.image != nil, "no menu bar icon")
+        menuNeedsUpdate(menu)
+        let titles = menu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        try expect(titles.count == 4 && ["Connect", "Disconnect"].contains(titles[1]) && titles[2] == "More…", "menu is \(titles)")
+
+        window.performClose(nil)
+        await settle()
+        try expect(!window.isVisible, "window did not close")
+        try expect(NSApplication.shared.activationPolicy() == .accessory, "still in the Dock")
+        try expect(icon?.isVisible == true, "icon went away with the window")
+        menu.performActionForItem(at: menu.items.firstIndex { $0.title == "More…" }!)
+        await settle()
+        try expect(window.isVisible, "More… did not open the window")
+
+        let narrow = window.frame.width
+        window.setFrameOrigin(NSPoint(x: (window.screen?.visibleFrame.maxX ?? 2000) - narrow, y: window.frame.minY))
+        model.drawer = true
+        await settle()
+        try expect(abs(window.frame.width - narrow - ContentView.drawerWidth) < 2, "drawer changed the width from \(narrow) to \(window.frame.width)")
+        if let screen = window.screen?.visibleFrame, screen.width > window.frame.width {
+            try expect(window.frame.maxX <= screen.maxX + 1, "drawer opened outside the screen")
+        }
+        model.drawer = false
+        await settle()
+        try expect(abs(window.frame.width - narrow) < 2, "drawer did not close")
+
+        let before = model.appearance
+        defer { model.appearance = before }
+        for (choice, name) in [(Appearance.dark, NSAppearance.Name.darkAqua), (.light, .aqua)] {
+            model.appearance = choice
+            await settle()
+            try expect(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == name, "\(choice.rawValue) did not apply")
+        }
     }
 }
 
@@ -649,9 +1068,10 @@ struct Icon: View {
 }
 
 @MainActor
-func savePicture(of view: some View, to path: String) throws {
+func savePicture(of view: some View, to path: String, look: NSAppearance? = nil) throws {
     let host = NSHostingView(rootView: view)
     let window = NSWindow(contentRect: .init(origin: .zero, size: host.fittingSize), styleMask: [.titled], backing: .buffered, defer: false)
+    window.appearance = look
     window.contentView = host
     host.layoutSubtreeIfNeeded()
     RunLoop.main.run(until: Date().addingTimeInterval(0.5))
@@ -670,6 +1090,10 @@ func selfTest() throws {
     guard shellCommand([["tor", "on"], ["restart"]]) == "'\(tool)' 'tor' 'on' && '\(tool)' 'restart'" else {
         throw Failure(message: "wrong command")
     }
+    let rows: [[Cell]] = [[.text("b"), .number(9)], [.text("a"), .number(9)], [.text("c"), .number(10)]]
+    func names(_ rows: [[Cell]]) -> String { rows.map { $0[0].shown }.joined() }
+    guard names(sorted(rows, by: 1, ascending: false)) == "cab", names(sorted(rows, by: 1, ascending: true)) == "abc",
+          names(sorted(rows, by: 0, ascending: false)) == "cba" else { throw Failure(message: "wrong order") }
     do {
         _ = try run("/bin/sh", ["-c", "echo reason >&2; exit 3"])
         throw Failure(message: "a failing command counted as success")
@@ -710,8 +1134,15 @@ enum Main {
                         ]),
                     activity: Activity(
                         sites: [
-                            SiteActivity(site: "example.com", questions: 3120, fromMemory: 2900, blocked: 0, sent: 210, names: []),
-                            SiteActivity(site: "example.net", questions: 1204, fromMemory: 0, blocked: 1204, sent: 0, names: []),
+                            SiteActivity(site: "example.com", questions: 3120, fromMemory: 2900, blocked: 0, sent: 210, names: [
+                                NameActivity(name: "www.example.com", kind: "Websites and other", questions: 2100, fromMemory: 2010, blocked: 0, sent: 90),
+                                NameActivity(name: "images.example.com", kind: "Images", questions: 1020, fromMemory: 890, blocked: 0, sent: 120),
+                            ]),
+                            SiteActivity(site: "example.net", questions: 1204, fromMemory: 0, blocked: 1204, sent: 0, names: [
+                                NameActivity(name: "ads.example.net", kind: "Ads and trackers", questions: 1204, fromMemory: 0, blocked: 1204, sent: 0),
+                            ]),
+                            SiteActivity(site: "example.org", questions: 640, fromMemory: 611, blocked: 0, sent: 31, names: []),
+                            SiteActivity(site: "a-website-with-a-rather-long-name.example", questions: 87, fromMemory: 60, blocked: 2, sent: 25, names: []),
                         ],
                         kinds: [
                             KindActivity(kind: "Websites and other", questions: 5200, sent: 800),
@@ -720,9 +1151,27 @@ enum Main {
                             KindActivity(kind: "Fonts", questions: 410, sent: 12),
                         ]))
                 if arguments.count > 3 { model.tab = Tab(rawValue: arguments[3]) ?? .settings }
-                try savePicture(of: ContentView(model: model).background(Color(nsColor: .windowBackgroundColor)), to: arguments[2])
+                model.drawer = arguments.contains("drawer")
+                if arguments.contains("names") { model.sheet = .names }
+                try savePicture(of: ContentView(model: model).background(Color(nsColor: .windowBackgroundColor)), to: arguments[2],
+                                look: (arguments.contains("dark") ? Appearance.dark : .light).look)
             default:
-                DesktopApp.main()
+                let app = NSApplication.shared
+                let delegate = AppDelegate()
+                app.delegate = delegate // does not keep it, but this function never returns
+                if arguments.contains("--window-test") {
+                    Task {
+                        do {
+                            try await delegate.windowTest()
+                            print("window test OK")
+                            exit(0)
+                        } catch {
+                            print((error as? Failure)?.message ?? "\(error)")
+                            exit(1)
+                        }
+                    }
+                }
+                withExtendedLifetime(delegate) { app.run() }
             }
         } catch {
             FileHandle.standardError.write(Data("\((error as? Failure)?.message ?? "\(error)")\n".utf8))

@@ -7,5 +7,6 @@ BIN=/Library/PrivilegedHelperTools/localdns
 if [ -x "$BIN" ]; then root "$BIN" stop; fi
 root rm -f "/Library/LaunchDaemons/$LABEL.plist" "$BIN" /usr/local/bin/localdns
 root rm -rf /var/db/localdns
+pkill -x localdns-app || true
 rm -rf /Applications/localdns.app
 echo "localdns is removed. Your settings are still in /etc/localdns."
