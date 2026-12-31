@@ -61,28 +61,25 @@ func openCacheFile(path string) (*cacheFile, error) {
 	return &cacheFile{f: f}, nil
 }
 
-func (c *cacheFile) load() ([]savedEntry, error) {
+// load decodes the saved copy into v, and leaves v alone if there is none.
+func (c *cacheFile) load(v any) error {
 	b, err := io.ReadAll(io.NewSectionReader(c.f, 0, maxCacheFileBytes))
 	if err != nil || len(b) == 0 {
-		return nil, err
+		return err
 	}
 	head := len(cacheFileMagic) + sha256.Size
 	if len(b) < head || string(b[:len(cacheFileMagic)]) != cacheFileMagic {
-		return nil, errors.New("not a cache file of this version")
+		return errors.New("not a cache file of this version")
 	}
 	if sum := sha256.Sum256(b[head:]); !bytes.Equal(sum[:], b[len(cacheFileMagic):head]) {
-		return nil, errors.New("the file is damaged")
+		return errors.New("the file is damaged")
 	}
-	var entries []savedEntry
-	if err := gob.NewDecoder(bytes.NewReader(b[head:])).Decode(&entries); err != nil {
-		return nil, err
-	}
-	return entries, nil
+	return gob.NewDecoder(bytes.NewReader(b[head:])).Decode(v)
 }
 
-func (c *cacheFile) save(entries []savedEntry) error {
+func (c *cacheFile) save(v any) error {
 	var body bytes.Buffer
-	if err := gob.NewEncoder(&body).Encode(entries); err != nil {
+	if err := gob.NewEncoder(&body).Encode(v); err != nil {
 		return err
 	}
 	sum := sha256.Sum256(body.Bytes())
@@ -142,6 +139,14 @@ func (s *Server) openCacheFile() {
 	if path == "none" {
 		return
 	}
+	if s.cfg.BlockAds {
+		var err error
+		if s.listFile, err = openCacheFile(path + "-blocklists"); err != nil {
+			s.logger.Debug("block lists are not kept across restarts", "error", err)
+		} else {
+			s.restoreBlockLists()
+		}
+	}
 	f, err := openCacheFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) && path == defaultCacheFile() {
@@ -152,8 +157,8 @@ func (s *Server) openCacheFile() {
 		return
 	}
 	s.cacheFile = f
-	entries, err := f.load()
-	if err != nil {
+	var entries []savedEntry
+	if err := f.load(&entries); err != nil {
 		s.logger.Warn("starting with an empty cache", "error", err)
 		return
 	}

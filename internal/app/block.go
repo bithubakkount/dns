@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -120,7 +121,7 @@ func (s *Server) readBlockList(ctx context.Context, source string) ([]byte, erro
 	}
 	// The same client as for DoH: it follows the Tor setting and does not
 	// depend on this resolver to find the server.
-	resp, err := s.dohClient().Do(req)
+	resp, err := s.listClient().Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -165,9 +166,58 @@ func (s *Server) loadBlockLists(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// savedLists is the copy of the block lists kept across restarts. Without it
+// every restart, so every changed setting, would download them again and leave
+// ads unblocked meanwhile.
+type savedLists struct {
+	Sources []string
+	Loaded  time.Time
+	Stats   []ListStats
+	Names   []string
+}
+
+func (s *Server) restoreBlockLists() {
+	var saved savedLists
+	if err := s.listFile.load(&saved); err != nil {
+		s.logger.Warn("block lists will be downloaded again", "error", err)
+		return
+	}
+	if !slices.Equal(saved.Sources, s.cfg.BlockLists) || len(saved.Names) == 0 {
+		return
+	}
+	set := make(nameSet, len(saved.Names))
+	for _, n := range saved.Names {
+		set[n] = struct{}{}
+	}
+	s.blocker.listed.Store(&set)
+	s.blocker.lists.Store(&saved.Stats)
+	s.listsLoaded = saved.Loaded
+}
+
+func (s *Server) saveBlockLists() {
+	if s.listFile == nil {
+		return
+	}
+	set := *s.blocker.listed.Load()
+	saved := savedLists{Sources: s.cfg.BlockLists, Loaded: time.Now(), Stats: *s.blocker.lists.Load(), Names: make([]string, 0, len(set))}
+	for n := range set {
+		saved.Names = append(saved.Names, n)
+	}
+	if err := s.listFile.save(saved); err != nil {
+		s.logger.Warn("could not save the block lists", "error", err)
+	}
+}
+
 // keepBlockLists loads the lists and refreshes them until ctx ends.
 func (s *Server) keepBlockLists(ctx context.Context) {
 	retry := 10 * time.Second
+	if fresh := s.cfg.Blocking.Refresh.Std() - time.Since(s.listsLoaded); fresh > 0 && s.blocker.size() > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(min(fresh, s.cfg.Blocking.Refresh.Std())):
+		}
+	}
 	for {
 		loadCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		err := s.loadBlockLists(loadCtx)
@@ -175,6 +225,7 @@ func (s *Server) keepBlockLists(ctx context.Context) {
 		wait := s.cfg.Blocking.Refresh.Std()
 		if err == nil {
 			s.logger.Info("block lists loaded", "domains", s.blocker.size())
+			s.saveBlockLists()
 			retry = 10 * time.Second
 		} else if ctx.Err() == nil {
 			s.logger.Warn("block list not loaded", "error", err, "retry_in", retry.String(), "domains_in_use", s.blocker.size())

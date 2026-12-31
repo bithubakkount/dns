@@ -12,6 +12,10 @@ CONFIG=/etc/localdns/localdns.yaml
 PLIST="/Library/LaunchDaemons/$LABEL.plist"
 LOG=/var/log/localdns.log
 
+# Runs a command as root with only the system's own folders in PATH. Otherwise a
+# program planted in, say, /opt/homebrew/bin could run as root.
+root() { /usr/bin/sudo /usr/bin/env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"; }
+
 TOR=ask
 case "${1:-}" in
   --tor) TOR=on ;;
@@ -40,23 +44,24 @@ fi
 
 echo "Installing. macOS may ask for your password."
 NEW_CONFIG=no
-sudo mkdir -p /etc/localdns /Library/PrivilegedHelperTools /usr/local/bin
+root mkdir -p /etc/localdns /Library/PrivilegedHelperTools /usr/local/bin
+root install -o root -g wheel -m 755 bin/localdns "$BIN.new"
 if [ ! -e "$CONFIG" ]; then
   NEW_CONFIG=yes
-  sudo install -o root -g wheel -m 644 configs/localdns.yaml "$CONFIG"
+  root install -o root -g wheel -m 644 configs/localdns.yaml "$CONFIG"
   for old in /opt/homebrew/etc/localdns/localdns.yaml /usr/local/etc/localdns/localdns.yaml; do
     if [ -e "$old" ]; then echo "Note: settings in $old are not carried over. The new file is $CONFIG"; fi
   done
 fi
 ./bin/localdns --config "$CONFIG" --check-config
 case "$TOR" in
-  on|off) sudo ./bin/localdns tor "$TOR" --config "$CONFIG" --from-installer ;;
-  ask) if [ "$NEW_CONFIG" = yes ] && [ -t 0 ]; then sudo ./bin/localdns setup --config "$CONFIG" --from-installer; fi ;;
+  on|off) root "$BIN.new" tor "$TOR" --config "$CONFIG" --from-installer ;;
+  ask) if [ "$NEW_CONFIG" = yes ] && [ -t 0 ]; then root "$BIN.new" setup --config "$CONFIG" --from-installer; fi ;;
 esac
 
 # Older settings files follow each site's own, often very short, time limit.
 if ! grep -q '^remember:' "$CONFIG"; then
-  sudo ./bin/localdns remember 1h --config "$CONFIG" --from-installer
+  root "$BIN.new" remember 1h --config "$CONFIG" --from-installer
 fi
 
 USES_TOR=no
@@ -71,14 +76,11 @@ fi
 echo "Installing localdns. Please wait until the test results appear."
 
 # Stop every older copy, however it was started.
-sudo launchctl bootout "system/$LABEL" 2>/dev/null || true
-if command -v brew >/dev/null && brew list --formula localdns >/dev/null 2>&1; then
-  sudo brew services stop localdns || true
-fi
+root launchctl bootout "system/$LABEL" 2>/dev/null || true
 # macOS restarts a service that is merely killed, so remove the service itself.
-for label in $(sudo launchctl list | awk '$3 ~ /localdns/ {print $3}'); do
+for label in $(root launchctl list | awk '$3 ~ /localdns/ {print $3}'); do
   echo "Stopping the older service $label"
-  sudo launchctl bootout "system/$label" || true
+  root launchctl bootout "system/$label" || true
 done
 for label in $(launchctl list | awk '$3 ~ /localdns/ && $3 !~ /^application\./ {print $3}'); do
   echo "Stopping the older service $label"
@@ -87,20 +89,20 @@ done
 for old in /Library/LaunchDaemons/*localdns*.plist /Library/LaunchAgents/*localdns*.plist "$HOME"/Library/LaunchAgents/*localdns*.plist; do
   if [ -e "$old" ] && [ "$old" != "$PLIST" ]; then
     echo "Moving the older service file $old to /etc/localdns/replaced"
-    sudo mkdir -p /etc/localdns/replaced
-    sudo mv -f "$old" /etc/localdns/replaced/
+    root mkdir -p /etc/localdns/replaced
+    root mv -f "$old" /etc/localdns/replaced/
   fi
 done
 
 # Prints "process-id name" for everything that listens on port 53 here.
 port_users() {
-  sudo lsof -nP -iUDP:53 -iTCP:53 2>/dev/null | awk '
+  root lsof -nP -iUDP:53 -iTCP:53 2>/dev/null | awk '
     { name = $NF == "(LISTEN)" ? $(NF-1) : $NF }
     name ~ /^(\*|127\.0\.0\.1):53$/ { print $2, $1 }' | sort -u
 }
 for pid in $(port_users | awk '$2 ~ /^localdns/ {print $1}'); do
   echo "Stopping an older localdns (process $pid)"
-  sudo kill "$pid" || true
+  root kill "$pid" || true
 done
 for _ in 1 2 3 4 5; do
   if [ -z "$(port_users)" ]; then break; fi
@@ -115,14 +117,14 @@ if [ -n "$(port_users)" ]; then
   exit 1
 fi
 
-sudo install -o root -g wheel -m 755 bin/localdns "$BIN"
-sudo ln -sf "$BIN" /usr/local/bin/localdns
+root mv -f "$BIN.new" "$BIN"
+root ln -sf "$BIN" /usr/local/bin/localdns
 # An older Homebrew copy comes first in PATH and would answer to "localdns".
 if command -v brew >/dev/null && brew list --formula localdns >/dev/null 2>&1; then
   echo "Removing the older Homebrew copy (its settings file is kept)"
   brew uninstall --formula localdns || echo "Could not remove it. Do that by hand: brew uninstall localdns" >&2
 fi
-sudo tee "$PLIST" >/dev/null <<END
+root tee "$PLIST" >/dev/null <<END
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -132,18 +134,23 @@ sudo tee "$PLIST" >/dev/null <<END
   <array><string>$BIN</string><string>--config</string><string>$CONFIG</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <key>Umask</key><integer>63</integer>
   <key>StandardOutPath</key><string>$LOG</string>
   <key>StandardErrorPath</key><string>$LOG</string>
 </dict>
 </plist>
 END
-sudo chown root:wheel "$PLIST"
-sudo chmod 644 "$PLIST"
+root chown root:wheel "$PLIST"
+root chmod 644 "$PLIST"
+# The log can contain names of sites, so other users of this Mac cannot read it.
+root touch "$LOG"
+root chown root:admin "$LOG"
+root chmod 640 "$LOG"
 
 # Remembered DNS servers used to live here.
 OLD_RECORD="$HOME/.localdns-previous-dns"
 if [ -s "$OLD_RECORD" ] && [ ! -e /etc/localdns/previous-dns ]; then
-  sudo install -o root -g wheel -m 644 "$OLD_RECORD" /etc/localdns/previous-dns
+  root install -o root -g wheel -m 644 "$OLD_RECORD" /etc/localdns/previous-dns
 fi
 rm -f "$OLD_RECORD"
 
@@ -153,11 +160,19 @@ if [ "$APP" = yes ]; then
   echo "The desktop app is in your Applications folder."
 fi
 
-if ! sudo "$BIN" start --config "$CONFIG"; then
+if ! root "$BIN" start --config "$CONFIG"; then
   echo "The end of $LOG:" >&2
-  sudo tail -n 5 "$LOG" >&2 || true
+  root tail -n 5 "$LOG" >&2 || true
   echo "To go back to your previous DNS: sudo localdns stop" >&2
   exit 1
 fi
 echo
-exec "$BIN" doctor --config "$CONFIG"
+RESULT=0
+"$BIN" doctor --config "$CONFIG" || RESULT=$?
+cat <<'END'
+
+localdns is a free personal project. If it is useful to you, please consider
+donating Bitcoin: bc1qe4cqw40y9uyaa666kk2ntga4a4hj32628ttgj5
+Use at your own risk.
+END
+exit "$RESULT"

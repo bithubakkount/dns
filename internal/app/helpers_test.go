@@ -28,6 +28,8 @@ type fakeUpstream struct {
 	mu   sync.Mutex
 	seen []*dns.Msg
 	net  []string
+
+	changesCase bool
 }
 
 func (f *fakeUpstream) count(name string) int {
@@ -59,10 +61,17 @@ func newUpstream(t *testing.T, handler func(r, m *dns.Msg) bool) *fakeUpstream {
 		f.seen = append(f.seen, r.Copy())
 		f.net = append(f.net, w.RemoteAddr().Network())
 		f.mu.Unlock()
+		// Names arrive in random case. Handlers see them in lower case, and
+		// the reply repeats them as they came, like a real server.
+		asked := r.Question[0].Name
+		r.Question[0].Name = strings.ToLower(asked)
 		m := new(dns.Msg)
 		m.SetReply(r)
 		if !handler(r, m) {
 			return
+		}
+		if m.Question[0].Name == r.Question[0].Name && !f.changesCase {
+			m.Question[0].Name = asked
 		}
 		if w.RemoteAddr().Network() == "udp" {
 			size := dns.MinMsgSize

@@ -1,5 +1,9 @@
 **Donate Bitcoin:** `bc1qe4cqw40y9uyaa666kk2ntga4a4hj32628ttgj5`
 
+*THIS IS A PERSONAL PROJECT THAT IS PUBLICLY VISIBLE. IT HAS NO INDUSTRY OR PEER
+REVIEW AND HAS RECEIVED NO OUTSIDE CONTRIBUTIONS. IT IS INTENDED FOR MY PERSONAL
+USE ON A LOCAL MACHINE THAT I OWN. USE AT YOUR OWN RISK.*
+
 # localdns
 
 A small DNS resolver that runs on your own computer. It remembers answers, so

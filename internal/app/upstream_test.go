@@ -74,8 +74,15 @@ func TestAllUpstreamsFailing(t *testing.T) {
 		t.Errorf("asked %d times; a server that answers should be asked once", n)
 	}
 	query(t, s, "a.test.", dns.TypeA)
+	if n := broken.count("a.test."); n != 1 {
+		t.Errorf("asked %d times; a failure must not be repeated at once", n)
+	}
+	s.failMu.Lock()
+	clear(s.failed) // as if a few seconds had passed
+	s.failMu.Unlock()
+	query(t, s, "a.test.", dns.TypeA)
 	if n := broken.count("a.test."); n != 2 {
-		t.Errorf("asked %d times; a failure must not be cached", n)
+		t.Errorf("asked %d times; a failure must not last", n)
 	}
 }
 

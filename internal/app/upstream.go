@@ -3,13 +3,16 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -185,9 +188,14 @@ func (s *Server) allDown(name string) bool {
 	return true
 }
 
+// failedLookup is a failure that every server agrees on, so that asking again
+// right away would not help.
+type failedLookup struct{ error }
+
 // exchange asks the upstreams in turn until one gives a usable answer.
 func (s *Server) exchange(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
 	var errs []error
+	answered := true
 	for attempt := 0; attempt < max(1, s.cfg.Upstreams.Attempts); attempt++ {
 		unreachable := false
 		for _, u := range byHealth(s.upstreamsFor(msg.Question[0].Name)) {
@@ -196,7 +204,7 @@ func (s *Server) exchange(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
 			}
 			resp, err := s.tryUpstream(ctx, u, msg)
 			if err != nil {
-				unreachable = true
+				unreachable, answered = true, false
 				errs = append(errs, fmt.Errorf("%s: %w", u.label, err))
 				continue
 			}
@@ -210,7 +218,11 @@ func (s *Server) exchange(ctx context.Context, msg *dns.Msg) (*dns.Msg, error) {
 			break // every server answered; asking again changes nothing
 		}
 	}
-	return nil, fmt.Errorf("no upstream could answer: %w", errors.Join(errs...))
+	err := fmt.Errorf("no upstream could answer: %w", errors.Join(errs...))
+	if answered {
+		return nil, failedLookup{err}
+	}
+	return nil, err
 }
 
 // tryUpstream performs one exchange with its own timeout, so one hanging server
@@ -252,18 +264,13 @@ func (s *Server) exchangeUpstream(ctx context.Context, u *upstream, msg *dns.Msg
 	var err error
 	switch u.transport {
 	case "doh":
-		resp, err = s.exchangeDoH(ctx, u.addr, msg)
+		resp, err = s.exchangeDoH(ctx, u.addr, private(msg))
 	case "dot":
-		resp, err = s.exchangeDNS(ctx, "tcp-tls", u, msg)
+		resp, err = s.exchangeDNS(ctx, "tcp-tls", u, private(msg))
 	case "tcp":
 		resp, err = s.exchangeDNS(ctx, "tcp", u, msg)
 	default:
-		resp, err = s.exchangeDNS(ctx, "udp", u, msg)
-		if err == nil && resp.Truncated {
-			if full, tcpErr := s.exchangeDNS(ctx, "tcp", u, msg); tcpErr == nil {
-				resp = full
-			}
-		}
+		resp, err = s.exchangeUDP(ctx, u, msg)
 	}
 	if err != nil {
 		return nil, err
@@ -280,6 +287,112 @@ func (s *Server) exchangeUpstream(ctx context.Context, u *upstream, msg *dns.Msg
 		return nil, errors.New("reply answers a different question")
 	}
 	return resp, nil
+}
+
+// private prepares a question for an encrypted connection. It is padded to a
+// common size, so that its length does not give the name away (RFC 8467), and
+// asks the provider not to pass on part of this computer's address (RFC 7871).
+func private(msg *dns.Msg) *dns.Msg {
+	opt := msg.IsEdns0()
+	if opt == nil {
+		return msg
+	}
+	msg = msg.Copy()
+	opt = msg.IsEdns0()
+	padding := &dns.EDNS0_PADDING{}
+	opt.Option = append(opt.Option, &dns.EDNS0_SUBNET{Code: dns.EDNS0SUBNET, Family: 1, Address: net.IPv4zero}, padding)
+	const block = 128
+	padding.Padding = make([]byte, (block-msg.Len()%block)%block)
+	return msg
+}
+
+// exchangeUDP makes plain UDP harder to fake: the letters of the name get a
+// random case, which a real answer repeats and a blind forger must guess. TCP
+// settles it when the case differs, as with some old servers.
+func (s *Server) exchangeUDP(ctx context.Context, u *upstream, msg *dns.Msg) (*dns.Msg, error) {
+	name := msg.Question[0].Name
+	msg = msg.Copy()
+	msg.Question[0].Name = randomCase(name)
+	resp, err := s.exchangeDNS(ctx, "udp", u, msg)
+	if err != nil {
+		return nil, err
+	}
+	sameCase := len(resp.Question) == 1 && resp.Question[0].Name == msg.Question[0].Name
+	if resp.Truncated || !sameCase && len(resp.Question) > 0 {
+		s.sent.Add(1)
+		full, tcpErr := s.exchangeDNS(ctx, "tcp", u, msg)
+		if tcpErr != nil && !sameCase {
+			return nil, fmt.Errorf("the UDP reply looks forged, and TCP failed: %w", tcpErr)
+		}
+		if tcpErr == nil {
+			resp = full
+		}
+	}
+	for _, rr := range resp.Answer {
+		if rr != nil && strings.EqualFold(rr.Header().Name, name) {
+			rr.Header().Name = name
+		}
+	}
+	return resp, nil
+}
+
+func randomCase(name string) string {
+	b := []byte(name)
+	var bits [256]byte
+	_, _ = rand.Read(bits[:])
+	for i, c := range b {
+		if ('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z') && bits[i%len(bits)]&1 == 1 {
+			b[i] = c ^ 0x20
+		}
+	}
+	return string(b)
+}
+
+// scrub keeps only records that belong to the question: the name itself, the
+// aliases it leads to, and the proof that something does not exist. A server
+// could otherwise slip in records about other names.
+func scrub(msg *dns.Msg, name string) {
+	wanted := map[string]bool{normalizeName(name): true}
+	kept := map[dns.RR]bool{}
+	for changed := true; changed; {
+		changed = false
+		for _, rr := range msg.Answer {
+			if rr == nil || kept[rr] {
+				continue
+			}
+			owner := normalizeName(rr.Header().Name)
+			_, isDNAME := rr.(*dns.DNAME)
+			sig, isSig := rr.(*dns.RRSIG)
+			if !wanted[owner] {
+				above := (isDNAME || isSig && sig.TypeCovered == dns.TypeDNAME) &&
+					slices.ContainsFunc(slices.Collect(maps.Keys(wanted)), func(w string) bool { return isWithin(w, owner) })
+				if !above {
+					continue
+				}
+			}
+			kept[rr], changed = true, true
+			if c, ok := rr.(*dns.CNAME); ok {
+				wanted[normalizeName(c.Target)] = true
+			}
+		}
+	}
+	msg.Answer = slices.DeleteFunc(msg.Answer, func(rr dns.RR) bool { return !kept[rr] })
+	msg.Ns = slices.DeleteFunc(msg.Ns, func(rr dns.RR) bool {
+		if rr == nil {
+			return true
+		}
+		switch rr.(type) {
+		case *dns.SOA, *dns.NSEC, *dns.NSEC3, *dns.RRSIG, *dns.DS:
+			return false
+		}
+		return true
+	})
+	msg.Extra = nil
+}
+
+// isWithin reports whether name is zone or below it. Both are normalized.
+func isWithin(name, zone string) bool {
+	return zone == "" || name == zone || strings.HasSuffix(name, "."+zone)
 }
 
 func (s *Server) exchangeDNS(ctx context.Context, network string, u *upstream, msg *dns.Msg) (*dns.Msg, error) {
@@ -305,7 +418,7 @@ func (s *Server) exchangeDoH(ctx context.Context, endpoint string, msg *dns.Msg)
 	}
 	req.Header.Set("Content-Type", "application/dns-message")
 	req.Header.Set("Accept", "application/dns-message")
-	req.Header.Set("User-Agent", "localdns")
+	req.Header.Set("User-Agent", "") // say nothing about who is asking
 
 	client := s.dohClient()
 	resp, err := client.Do(req)
@@ -353,9 +466,24 @@ func (s *Server) dohClient() *http.Client {
 			// socks5h: the proxy resolves the name, so it does not leak.
 			transport.Proxy = http.ProxyURL(&url.URL{Scheme: "socks5h", Host: p})
 		}
-		s.dohHTTP = &http.Client{Transport: transport}
+		// A redirect would send the question somewhere that was not configured,
+		// perhaps without encryption.
+		s.dohHTTP = &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}}
 	})
 	return s.dohHTTP
+}
+
+// listClient downloads block lists the same way as DoH works, so through Tor if
+// that is on. Lists may move, but only to another encrypted address.
+func (s *Server) listClient() *http.Client {
+	return &http.Client{Transport: s.dohClient().Transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if r.URL.Scheme != "https" || len(via) >= 5 {
+			return fmt.Errorf("refusing the redirect to %s", r.URL.Redacted())
+		}
+		return nil
+	}}
 }
 
 // warmUp contacts every upstream once at startup. That opens connections

@@ -103,7 +103,8 @@ func TestDamagedCacheFileIsIgnored(t *testing.T) {
 		if err := f.save(entries); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := f.load(); err != nil || len(got) != n {
+		var got []savedEntry
+		if err := f.load(&got); err != nil || len(got) != n {
 			t.Fatalf("loaded %d of %d: %v", len(got), n, err)
 		}
 	}

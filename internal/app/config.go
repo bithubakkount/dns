@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,11 +63,14 @@ type Config struct {
 		Port    int    `yaml:"port"`
 	} `yaml:"http"`
 	Redis struct {
-		Address  string   `yaml:"address"`
-		Password string   `yaml:"password"`
-		TLS      bool     `yaml:"tls"`
-		DB       int      `yaml:"db"`
-		Timeout  Duration `yaml:"timeout"`
+		Address  string `yaml:"address"`
+		Password string `yaml:"password"`
+		// PasswordFile keeps the password out of this file, which everyone on
+		// the computer can read. It is read before giving up root.
+		PasswordFile string   `yaml:"password_file"`
+		TLS          bool     `yaml:"tls"`
+		DB           int      `yaml:"db"`
+		Timeout      Duration `yaml:"timeout"`
 	} `yaml:"redis"`
 	Cache struct {
 		MaxEntries int `yaml:"max_entries"`
@@ -279,7 +283,7 @@ func (c *Config) validate() error {
 		}
 		// Whoever can write to Redis can redirect any site.
 		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) &&
-			(!c.Redis.TLS || c.Redis.Password == "") {
+			(!c.Redis.TLS || c.Redis.Password == "" && c.Redis.PasswordFile == "") {
 			return errors.New("redis: a server on another machine needs both tls: true and a password")
 		}
 	}
@@ -311,6 +315,9 @@ func (c *Config) validate() error {
 				return fmt.Errorf("forward: %s: %q would bypass the proxy; with Tor only private addresses are allowed", z.domain, u.label)
 			}
 		}
+	}
+	if f := c.Redis.PasswordFile; f != "" && !filepath.IsAbs(f) {
+		return fmt.Errorf("redis.password_file: %q must be a full path", f)
 	}
 	for i, d := range c.Rebind.Allow {
 		name := normalizeName(strings.TrimPrefix(d, "*."))
@@ -422,20 +429,8 @@ func (c *Config) normalizeRecords() error {
 	return nil
 }
 
-func allowedIP(ip net.IP, cidrs []string) bool {
-	if ip == nil {
-		return false
-	}
-	if len(cidrs) == 0 {
-		return true
-	}
-	for _, s := range cidrs {
-		_, n, err := net.ParseCIDR(s)
-		if err == nil && n.Contains(ip) {
-			return true
-		}
-	}
-	return false
+func allowedIP(ip net.IP, nets []*net.IPNet) bool {
+	return ip != nil && slices.ContainsFunc(nets, func(n *net.IPNet) bool { return n.Contains(ip) })
 }
 
 func normalizeName(s string) string {

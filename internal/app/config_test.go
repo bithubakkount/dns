@@ -43,7 +43,7 @@ func TestBuiltInDefaults(t *testing.T) {
 	if c.Listen.Address != "127.0.0.1" || c.Listen.Port != 53 || c.Upstreams.Transport != "doh" || c.Redis.Address != "" || c.Upstreams.SOCKS5Proxy != "" {
 		t.Errorf("got %+v", c)
 	}
-	if allowedIP(net.ParseIP("192.168.1.5"), c.ACL.Allow) || !allowedIP(net.ParseIP("127.0.0.1"), c.ACL.Allow) || !allowedIP(net.ParseIP("::1"), c.ACL.Allow) {
+	if acl := mustCIDRs(c.ACL.Allow...); allowedIP(net.ParseIP("192.168.1.5"), acl) || !allowedIP(net.ParseIP("127.0.0.1"), acl) || !allowedIP(net.ParseIP("::1"), acl) || allowedIP(net.ParseIP("127.0.0.1"), nil) {
 		t.Error("by default only this machine may ask")
 	}
 }

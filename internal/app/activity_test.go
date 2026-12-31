@@ -33,9 +33,9 @@ func TestEveryQuestionIsCountedOnce(t *testing.T) {
 	q.Question[0].Qclass = dns.ClassCHAOS
 	exchange(t, s, "udp", q)
 
-	st := GetStatus(s.cfg) // asks for the check name once more
-	want := Tally{FromMemory: 1, Asked: 2, Blocked: 2, Local: 3, Failed: 1, Refused: 1}
-	if st.Stats == nil || st.Stats.Answers != want || st.Stats.Queries != 10 {
+	st := GetStatus(s.cfg) // asks for the check name, which does not count
+	want := Tally{FromMemory: 1, Asked: 2, Blocked: 2, Local: 2, Failed: 1, Refused: 1}
+	if st.Stats == nil || st.Stats.Answers != want || st.Stats.Queries != 9 {
 		t.Fatalf("got %+v, want %+v", st.Stats, want)
 	}
 	up.mu.Lock()
@@ -53,7 +53,7 @@ func TestEveryQuestionIsCountedOnce(t *testing.T) {
 	}
 	var out bytes.Buffer
 	PrintActivity(&out, st)
-	for _, w := range []string{"10 questions from this computer", "shop.test", "Images", "Ads and trackers"} {
+	for _, w := range []string{"9 questions from this computer", "shop.test", "Images", "Ads and trackers"} {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("missing %q in:\n%s", w, &out)
 		}
@@ -181,7 +181,8 @@ func TestForget(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	time.Sleep(20 * time.Millisecond)
-	if entries, err := s.cacheFile.load(); err != nil || len(entries) != 0 {
+	var entries []savedEntry
+	if err := s.cacheFile.load(&entries); err != nil || len(entries) != 0 {
 		t.Errorf("%d answers are still in the file (%v)", len(entries), err)
 	}
 	if a := s.activity.report(); len(a.Sites) != 0 {

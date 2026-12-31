@@ -11,10 +11,15 @@ import (
 var privateNets = mustCIDRs(
 	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
 	"172.16.0.0/12", "192.168.0.0/16",
-	"::/127", "fc00::/7", "fe80::/10",
+	"192.0.0.0/24", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
+	"::/127", "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8", "64:ff9b:1::/48",
 )
 
-var nat64 = mustCIDRs("64:ff9b::/96")[0]
+// These IPv6 addresses stand for an IPv4 address, at the given offset.
+var (
+	nat64  = mustCIDRs("64:ff9b::/96")[0]
+	sixTo4 = mustCIDRs("2002::/16")[0]
+)
 
 func mustCIDRs(cidrs ...string) []*net.IPNet {
 	out := make([]*net.IPNet, 0, len(cidrs))
@@ -29,8 +34,13 @@ func mustCIDRs(cidrs ...string) []*net.IPNet {
 }
 
 func isPrivate(ip net.IP) bool {
-	if ip16 := ip.To16(); ip16 != nil && nat64.Contains(ip16) {
-		ip = net.IP(ip16[12:]) // an IPv4 address in IPv6 clothing
+	if ip.To4() == nil && ip.To16() != nil {
+		switch {
+		case nat64.Contains(ip):
+			ip = ip.To16()[12:]
+		case sixTo4.Contains(ip):
+			ip = ip.To16()[2:6]
+		}
 	}
 	for _, n := range privateNets {
 		if n.Contains(ip) {

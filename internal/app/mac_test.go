@@ -39,6 +39,9 @@ func (f *fakeMac) probe(_ Config, name string) error {
 
 func (f *fakeMac) run(name string, args ...string) (string, error) {
 	cmd := name + " " + strings.Join(args, " ")
+	if systemTools[name] == "" {
+		panic(name + " has no full path")
+	}
 	if f.fail != "" && strings.HasPrefix(cmd, f.fail) {
 		return "it broke", errors.New("exit 1")
 	}

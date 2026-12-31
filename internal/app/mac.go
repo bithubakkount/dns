@@ -25,6 +25,17 @@ const (
 	automatic   = "Empty" // what networksetup calls "whatever the network says"
 )
 
+// systemTools are full paths because this runs as root. Under sudo, PATH can
+// still start with folders like Homebrew's, where any program may put a file.
+var systemTools = map[string]string{
+	"launchctl":    "/bin/launchctl",
+	"networksetup": "/usr/sbin/networksetup",
+	"dscacheutil":  "/usr/bin/dscacheutil",
+	"killall":      "/usr/bin/killall",
+	"route":        "/sbin/route",
+	"lsof":         "/usr/sbin/lsof",
+}
+
 // Mac starts and stops the installed service together with this Mac's DNS
 // settings. The two belong together: a Mac that is still pointed at a stopped
 // localdns has no working DNS.
@@ -44,7 +55,7 @@ func NewMac(out io.Writer) (*Mac, error) {
 	}
 	return &Mac{Out: out, previous: macPrevious, plist: macPlist, pause: time.Second, probe: probe,
 		run: func(name string, args ...string) (string, error) {
-			b, err := exec.Command(name, args...).CombinedOutput()
+			b, err := exec.Command(systemTools[name], args...).CombinedOutput()
 			return strings.TrimSpace(string(b)), err
 		}}, nil
 }

@@ -14,6 +14,14 @@ import (
 	"github.com/miekg/dns"
 )
 
+// DonationNote is shown to people who run localdns in a terminal.
+const DonationNote = `
+localdns is a free personal project. If it is useful to you, please consider
+donating Bitcoin: bc1qe4cqw40y9uyaa666kk2ntga4a4hj32628ttgj5
+Use at your own risk.
+
+`
+
 // Doctor tests each link between a program on this machine and the upstreams,
 // writes what it finds to w, and reports whether everything works.
 func Doctor(w io.Writer, cfg Config, configPath string) bool {

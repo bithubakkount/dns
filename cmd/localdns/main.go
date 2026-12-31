@@ -78,6 +78,7 @@ func main() {
 	fs.Usage = func() {
 		fmt.Fprint(fs.Output(), usage)
 		fs.PrintDefaults()
+		fmt.Fprint(fs.Output(), app.DonationNote)
 	}
 	configPath := fs.String("config", "", "configuration file (default: the first standard location that exists, else built-in defaults)")
 	port := fs.Int("port", 0, "DNS port, for this run only")
@@ -202,6 +203,12 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	// For people who run it by hand. The background service has no terminal, so
+	// its log stays clean.
+	if st, err := os.Stderr.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
+		fmt.Fprint(os.Stderr, app.DonationNote)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

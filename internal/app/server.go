@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +41,13 @@ type Server struct {
 	blocker                      *blocker
 	forwards                     []forwardZone
 	cacheFile                    *cacheFile // nil when the cache is not kept
+	listFile                     *cacheFile
+	listsLoaded                  time.Time
+	acl                          []*net.IPNet
+	lookups                      chan struct{} // limits how many run at the same time
+	failMu                       sync.Mutex
+	failed                       map[string]time.Time // lookups not to repeat before that time
+	rebindsLogged                atomic.Uint64
 	restored                     atomic.Int64
 	tally                        tally
 	sent                         atomic.Uint64
@@ -58,6 +67,14 @@ type Server struct {
 	dohOnce                      sync.Once
 	dohHTTP                      *http.Client
 }
+
+const (
+	maxLookups = 500
+	// failureTTL is how long a failed lookup is not repeated (RFC 9520).
+	failureTTL = 5 * time.Second
+	// maxRebindLogs keeps a web page from filling the log.
+	maxRebindLogs = 200
+)
 
 func NewServer(cfg Config) (*Server, error) {
 	var h slog.Handler
@@ -79,7 +96,14 @@ func NewServer(cfg Config) (*Server, error) {
 	for _, u := range ups {
 		asksHome = asksHome || u.private()
 	}
-	s := &Server{cfg: cfg, blocker: newBlocker(cfg), forwards: forwards, asksHome: asksHome, upstreams: ups, dialer: bootstrapDialer(cfg.Upstreams.Bootstrap), started: time.Now(), cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}
+	if f := cfg.Redis.PasswordFile; f != "" {
+		b, err := os.ReadFile(f)
+		if err != nil && !errors.Is(err, os.ErrPermission) { // without root, only "doctor" gets here
+			return nil, fmt.Errorf("redis.password_file: %w", err)
+		}
+		cfg.Redis.Password = strings.TrimSpace(string(b))
+	}
+	s := &Server{cfg: cfg, acl: mustCIDRs(cfg.ACL.Allow...), lookups: make(chan struct{}, maxLookups), failed: map[string]time.Time{}, blocker: newBlocker(cfg), forwards: forwards, asksHome: asksHome, upstreams: ups, dialer: bootstrapDialer(cfg.Upstreams.Bootstrap), started: time.Now(), cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}
 	s.since.Store(s.started.Unix())
 	if cfg.RecordNames {
 		s.activity = &activityLog{names: map[string]*Counts{}}
@@ -114,19 +138,23 @@ func (s *Server) Start(ctx context.Context) error {
 		return fmt.Errorf("bind DNS TCP %s: %w%s", addr, err, bindHint(err))
 	}
 
+	// The statistics are not worth being without DNS for.
 	httpListener, err := net.Listen("tcp", httpAddr)
 	if err != nil {
+		s.logger.Error("no statistics or health checks", "error", fmt.Errorf("bind HTTP %s: %w%s", httpAddr, err, bindHint(err)))
+	}
+	closeAll := func() {
+		if httpListener != nil {
+			_ = httpListener.Close()
+		}
 		_ = tcpConn.Close()
 		_ = udpConn.Close()
-		return fmt.Errorf("bind HTTP %s: %w%s", httpAddr, err, bindHint(err))
 	}
 
 	s.openCacheFile() // needs root, like the ports
 	dropped, err := dropPrivileges(s.cfg.User)
 	if err != nil {
-		_ = httpListener.Close()
-		_ = tcpConn.Close()
-		_ = udpConn.Close()
+		closeAll()
 		return fmt.Errorf("give up root and become %q: %w", s.cfg.User, err)
 	}
 	if dropped {
@@ -171,46 +199,40 @@ func (s *Server) Start(ctx context.Context) error {
 	s.udp.NotifyStartedFunc = func() { startCh <- struct{}{} }
 	s.tcp.NotifyStartedFunc = func() { startCh <- struct{}{} }
 
-	s.wg.Add(3)
-	go func() {
-		defer s.wg.Done()
-		errCh <- s.udp.ActivateAndServe()
-	}()
-	go func() {
-		defer s.wg.Done()
-		errCh <- s.tcp.ActivateAndServe()
-	}()
-	go func() {
-		defer s.wg.Done()
-		startCh <- struct{}{}
-		errCh <- s.http.Serve(httpListener)
-	}()
+	serve := func(f func() error) {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			errCh <- f()
+		}()
+	}
+	serve(s.udp.ActivateAndServe)
+	serve(s.tcp.ActivateAndServe)
 
-	// Wait until every already-bound listener has entered its serving loop.
-	// Only then is readiness advertised and the successful start logged.
-	for started := 0; started < 3; started++ {
+	// Only report readiness once both DNS listeners are in their serving loop.
+	for range 2 {
+		var err error
 		select {
 		case <-startCh:
-		case err := <-errCh:
-			if err == nil || errors.Is(err, http.ErrServerClosed) {
-				started++
-				continue
-			}
-			s.ready.Store(false)
-			_ = udpConn.Close()
-			_ = tcpConn.Close()
-			_ = httpListener.Close()
-			s.wg.Wait()
-			_ = s.cache.Close()
-			return fmt.Errorf("start server: %w", err)
+			continue
+		case err = <-errCh:
+			err = fmt.Errorf("start server: %w", err)
 		case <-ctx.Done():
-			_ = udpConn.Close()
-			_ = tcpConn.Close()
-			_ = httpListener.Close()
-			s.wg.Wait()
-			_ = s.cache.Close()
-			return ctx.Err()
+			err = ctx.Err()
 		}
+		closeAll()
+		s.wg.Wait()
+		_ = s.cache.Close()
+		return err
+	}
+	if httpListener != nil {
+		serve(func() error {
+			if err := s.http.Serve(httpListener); !errors.Is(err, http.ErrServerClosed) {
+				s.logger.Error("statistics stopped", "error", err)
+			}
+			<-ctx.Done() // DNS goes on
+			return nil
+		})
 	}
 
 	s.ready.Store(true)
@@ -234,8 +256,10 @@ func (s *Server) Start(ctx context.Context) error {
 		s.logger.Info("localdns stopped", "reason", ctx.Err())
 		return nil
 	case err := <-errCh:
-		if err == nil || errors.Is(err, http.ErrServerClosed) {
-			return nil
+		// Nobody asked it to stop, so even a clean end is an error. The service
+		// manager then starts localdns again.
+		if err == nil {
+			err = errors.New("a DNS listener ended")
 		}
 		s.ready.Store(false)
 		s.logger.Error("server stopped unexpectedly", "error", err)
@@ -287,6 +311,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				errs = append(errs, err)
 			}
 		}
+		if s.listFile != nil {
+			_ = s.listFile.close()
+		}
 		if err := s.cache.Close(); err != nil {
 			errs = append(errs, err)
 		}
@@ -296,6 +323,22 @@ func (s *Server) Shutdown(ctx context.Context) error {
 }
 
 func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
+	defer func() {
+		// One strange packet must not take DNS away from the whole computer.
+		if p := recover(); p != nil {
+			s.logger.Error("bug: a question could not be handled", "panic", p, "stack", string(debug.Stack()))
+		}
+	}()
+	host, _, _ := net.SplitHostPort(w.RemoteAddr().String())
+	allowed := allowedIP(net.ParseIP(host), s.acl)
+	// The app and "localdns status" ask for this name every few seconds. They
+	// are not this computer's questions, so they are not counted as such.
+	if allowed && len(r.Question) == 1 && normalizeName(r.Question[0].Name) == CheckName {
+		if local, ok := s.localRecord(context.Background(), r); ok {
+			s.reply(w, r, local)
+			return
+		}
+	}
 	s.total.Add(1)
 	queries.Inc()
 	done := func(o outcome) {
@@ -322,8 +365,7 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 		}
 		s.reply(w, r, new(dns.Msg).SetRcode(r, rcode))
 	}
-	host, _, _ := net.SplitHostPort(w.RemoteAddr().String())
-	if !allowedIP(net.ParseIP(host), s.cfg.ACL.Allow) {
+	if !allowed {
 		fail(dns.RcodeRefused)
 		return
 	}
@@ -353,7 +395,7 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 		s.reply(w, r, special)
 		return
 	}
-	blocked, allowed := s.blocker.verdict(r.Question[0].Name)
+	blocked, exempt := s.blocker.verdict(r.Question[0].Name)
 	if blocked {
 		done(wasBlocked)
 		s.block(w, r)
@@ -365,7 +407,7 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 		fail(dns.RcodeServerFailure)
 		return
 	}
-	if !allowed && s.hidesBlocked(msg) {
+	if !exempt && s.hidesBlocked(msg) {
 		done(wasBlocked)
 		s.block(w, r)
 		return
@@ -441,8 +483,10 @@ func (s *Server) lookupFrom(ctx context.Context, q dns.Question, do, cd bool) (*
 	// rebind.allow takes effect at once and Redis is not trusted either.
 	if err == nil && s.stripPrivate(q.Name, msg) {
 		s.rebinds.Add(1)
-		s.logger.Warn("removed a private address from a public name", "name", q.Name,
-			"hint", "if you trust this domain, add it to rebind.allow")
+		if s.rebindsLogged.Add(1) <= maxRebindLogs {
+			s.logger.Warn("removed a private address from a public name", "name", q.Name,
+				"hint", "if you trust this domain, add it to rebind.allow")
+		}
 	}
 	return msg, memory, err
 }
@@ -489,6 +533,15 @@ func (s *Server) refresh(key string, q dns.Question, do, cd bool) {
 }
 
 func (s *Server) resolve(ctx context.Context, key string, q dns.Question, do, cd bool) (*dns.Msg, error) {
+	if s.failedRecently(key) {
+		return nil, errors.New("this lookup failed a moment ago")
+	}
+	select {
+	case s.lookups <- struct{}{}:
+		defer func() { <-s.lookups }()
+	default:
+		return nil, errors.New("too many lookups at the same time")
+	}
 	req := new(dns.Msg)
 	req.SetQuestion(dns.Fqdn(q.Name), q.Qtype)
 	req.CheckingDisabled = cd
@@ -498,11 +551,32 @@ func (s *Server) resolve(ctx context.Context, key string, q dns.Question, do, cd
 	if err != nil {
 		s.upstreamFails.Add(1)
 		upstreamFailures.Inc()
+		if errors.As(err, &failedLookup{}) {
+			s.noteFailed(key)
+		}
 		return nil, err
 	}
-	stripEDNS(resp)
+	scrub(resp, q.Name)
 	s.cache.Set(key, resp)
 	return resp, nil
+}
+
+func (s *Server) failedRecently(key string) bool {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	return time.Now().Before(s.failed[key])
+}
+
+func (s *Server) noteFailed(key string) {
+	s.failMu.Lock()
+	defer s.failMu.Unlock()
+	now := time.Now()
+	if len(s.failed) >= maxLookups {
+		maps.DeleteFunc(s.failed, func(_ string, until time.Time) bool { return now.After(until) })
+	}
+	if len(s.failed) < 10*maxLookups {
+		s.failed[key] = now.Add(failureTTL)
+	}
 }
 
 // CheckName is answered by localdns itself and exists nowhere else, so an
