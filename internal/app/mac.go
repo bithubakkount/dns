@@ -24,6 +24,7 @@ const (
 	macPrevious = "/etc/localdns/previous-dns"
 	macTool     = "/Library/PrivilegedHelperTools/localdns"
 	macApp      = "/Applications/localdns.app"
+	macPackage  = "io.github.bithubakkount.localdns.pkg"
 	automatic   = "Empty" // what networksetup calls "whatever the network says"
 )
 
@@ -36,6 +37,7 @@ var systemTools = map[string]string{
 	"killall":      "/usr/bin/killall",
 	"route":        "/sbin/route",
 	"lsof":         "/usr/sbin/lsof",
+	"pkgutil":      "/usr/sbin/pkgutil",
 }
 
 // Mac starts and stops the installed service together with this Mac's DNS
@@ -208,6 +210,7 @@ func (m *Mac) Uninstall(cfg Config) error {
 	for _, path := range m.installed {
 		errs = append(errs, os.RemoveAll(path))
 	}
+	_, _ = m.run("pkgutil", "--forget", macPackage) // fails if it was not installed as a package
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}

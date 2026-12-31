@@ -1,0 +1,35 @@
+#!/bin/sh
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+LABEL=io.github.bithubakkount.localdns
+BIN=/Library/PrivilegedHelperTools/localdns
+CONFIG=/etc/localdns/localdns.yaml
+APP=/Applications/localdns.app
+LOG=/var/log/localdns.log
+[ -e "$CONFIG" ] || install -o root -g wheel -m 644 "$APP/Contents/Resources/localdns.yaml" "$CONFIG"
+mkdir -p /usr/local/bin
+ln -sf "$BIN" /usr/local/bin/localdns
+# The log can contain names of sites, so other users of this Mac cannot read it.
+touch "$LOG"
+chown root:admin "$LOG"
+chmod 640 "$LOG"
+
+launchctl bootout "system/$LABEL" 2>/dev/null
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  launchctl print "system/$LABEL" >/dev/null 2>&1 || break
+  sleep 1
+done
+if [ -e /etc/localdns/.stopped ]; then
+  rm -f /etc/localdns/.stopped
+else
+  # If this fails, the DNS setting is unchanged and the app shows that it is off.
+  # Turning it on there then says why.
+  "$BIN" start --config "$CONFIG" >> "$LOG" 2>&1
+fi
+
+user="$(stat -f %Su /dev/console)"
+case "$user" in
+  ""|root|loginwindow|_*) ;;
+  *) launchctl asuser "$(id -u "$user")" sudo -u "$user" open "$APP" ;;
+esac
+exit 0

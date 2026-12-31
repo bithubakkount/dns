@@ -1,0 +1,11 @@
+#!/bin/sh
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+LABEL=io.github.bithubakkount.localdns
+BIN=/Library/PrivilegedHelperTools/localdns
+# Someone who turned localdns off wants it to stay off after an update.
+mkdir -p /etc/localdns
+rm -f /etc/localdns/.stopped
+if [ -e "$BIN" ] && ! launchctl print "system/$LABEL" >/dev/null 2>&1; then touch /etc/localdns/.stopped; fi
+pkill -x localdns-app
+exit 0

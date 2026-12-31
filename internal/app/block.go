@@ -4,13 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -34,10 +36,31 @@ func newNameSet(names []string) nameSet {
 	return set
 }
 
+// hashSet holds the downloaded names as sorted 64-bit hashes. A million names
+// take 8 MB this way, and about 90 MB as text. Two names share a hash with
+// a chance of about one in 10^13 per lookup.
+type hashSet []uint64
+
+func nameHash(name string) uint64 {
+	sum := sha256.Sum256([]byte(name))
+	return binary.BigEndian.Uint64(sum[:])
+}
+
+func (h hashSet) has(name string) bool {
+	_, ok := slices.BinarySearch(h, nameHash(name))
+	return ok
+}
+
+// sorted also removes duplicates and spare room.
+func (h hashSet) sorted() hashSet {
+	slices.Sort(h)
+	return slices.Clone(slices.Compact(h))
+}
+
 // blocker decides which names are refused. A listed name covers its subdomains.
 type blocker struct {
 	allow, block nameSet
-	listed       atomic.Pointer[nameSet] // downloaded, replaced as a whole
+	listed       atomic.Pointer[hashSet] // downloaded, replaced as a whole
 	lists        atomic.Pointer[[]ListStats]
 }
 
@@ -50,7 +73,7 @@ type ListStats struct {
 
 func newBlocker(c Config) *blocker {
 	b := &blocker{allow: newNameSet(c.Blocking.Allow), block: newNameSet(c.Blocking.Block)}
-	b.listed.Store(&nameSet{})
+	b.listed.Store(&hashSet{})
 	b.lists.Store(&[]ListStats{})
 	return b
 }
@@ -68,7 +91,7 @@ func (b *blocker) verdict(name string) (blocked, allowed bool) {
 		if _, ok := b.block[name]; ok {
 			return true, false
 		}
-		if _, ok := listed[name]; ok {
+		if listed.has(name) {
 			return true, false
 		}
 		_, name, _ = strings.Cut(name, ".")
@@ -78,7 +101,7 @@ func (b *blocker) verdict(name string) (blocked, allowed bool) {
 
 // parseBlockList reads hosts files, plain lists of domains and the simple
 // "||domain^" rules of ad blocker lists. It skips whatever it does not know.
-func parseBlockList(r io.Reader, into nameSet) error {
+func parseBlockList(r io.Reader, add func(name string)) error {
 	lines := bufio.NewScanner(r)
 	lines.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	for lines.Scan() {
@@ -104,7 +127,7 @@ func parseBlockList(r io.Reader, into nameSet) error {
 				continue
 			}
 			if _, ok := dns.IsDomainName(name); ok {
-				into[name] = struct{}{}
+				add(name)
 			}
 		}
 	}
@@ -139,14 +162,15 @@ func (s *Server) readBlockList(ctx context.Context, source string) ([]byte, erro
 // loadBlockLists replaces the downloaded names. If a list fails, names already
 // in use stay in use; if there are none yet, the lists that did load are used.
 func (s *Server) loadBlockLists(ctx context.Context) error {
-	all := nameSet{}
+	var all hashSet
 	var errs []error
 	stats := []ListStats{}
 	for _, source := range s.cfg.BlockLists {
-		one := nameSet{}
+		var one hashSet
 		b, err := s.readBlockList(ctx, source)
 		if err == nil {
-			err = parseBlockList(bytes.NewReader(b), one)
+			err = parseBlockList(bytes.NewReader(b), func(name string) { one = append(one, nameHash(name)) })
+			one = one.sorted()
 		}
 		if err == nil && len(one) == 0 {
 			err = errors.New("no domains found in it")
@@ -157,12 +181,14 @@ func (s *Server) loadBlockLists(ctx context.Context) error {
 			continue
 		}
 		stats = append(stats, ListStats{Source: source, Domains: len(one)})
-		maps.Copy(all, one)
+		all = append(all, one...)
 	}
 	s.blocker.lists.Store(&stats)
 	if len(errs) == 0 || len(*s.blocker.listed.Load()) == 0 {
+		all = all.sorted()
 		s.blocker.listed.Store(&all)
 	}
+	debug.FreeOSMemory() // the text of the lists is no longer needed
 	return errors.Join(errs...)
 }
 
@@ -173,7 +199,7 @@ type savedLists struct {
 	Sources []string
 	Loaded  time.Time
 	Stats   []ListStats
-	Names   []string
+	Hashes  hashSet
 }
 
 func (s *Server) restoreBlockLists() {
@@ -182,13 +208,10 @@ func (s *Server) restoreBlockLists() {
 		s.logger.Warn("block lists will be downloaded again", "error", err)
 		return
 	}
-	if !slices.Equal(saved.Sources, s.cfg.BlockLists) || len(saved.Names) == 0 {
+	if !slices.Equal(saved.Sources, s.cfg.BlockLists) || len(saved.Hashes) == 0 {
 		return
 	}
-	set := make(nameSet, len(saved.Names))
-	for _, n := range saved.Names {
-		set[n] = struct{}{}
-	}
+	set := saved.Hashes.sorted()
 	s.blocker.listed.Store(&set)
 	s.blocker.lists.Store(&saved.Stats)
 	s.listsLoaded = saved.Loaded
@@ -198,11 +221,7 @@ func (s *Server) saveBlockLists() {
 	if s.listFile == nil {
 		return
 	}
-	set := *s.blocker.listed.Load()
-	saved := savedLists{Sources: s.cfg.BlockLists, Loaded: time.Now(), Stats: *s.blocker.lists.Load(), Names: make([]string, 0, len(set))}
-	for n := range set {
-		saved.Names = append(saved.Names, n)
-	}
+	saved := savedLists{Sources: s.cfg.BlockLists, Loaded: time.Now(), Stats: *s.blocker.lists.Load(), Hashes: *s.blocker.listed.Load()}
 	if err := s.listFile.save(saved); err != nil {
 		s.logger.Warn("could not save the block lists", "error", err)
 	}

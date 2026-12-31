@@ -5,6 +5,7 @@
 
 import AppKit
 import Combine
+import CryptoKit
 import SwiftUI
 
 /// The installed command. Only root can replace it, so it is safe to run as root.
@@ -18,7 +19,7 @@ struct ListStats: Decodable {
     var error: String?
 }
 
-/// How the questions were answered. Together they are all questions.
+/// How the queries were answered. Together they are all queries.
 struct Answers: Decodable {
     var fromMemory = 0
     var asked = 0
@@ -219,7 +220,6 @@ final class Model: ObservableObject {
     @Published var newList = ""
     @Published var tab = Tab.settings
     @Published var askedToForget = false
-    @Published var askedToUninstall = false
 
     func refresh() async {
         guard FileManager.default.isExecutableFile(atPath: tool) else {
@@ -349,8 +349,8 @@ struct ContentView: View {
     private var notInstalled: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("localdns is not installed").font(.headline)
-            Text("In the project folder, run:")
-            Text("sh scripts/install-macos.sh").font(.body.monospaced()).textSelection(.enabled)
+            Text("Open the localdns installer again. You can get it from:")
+            Text("https://github.com/bithubakkount/dns/releases").textSelection(.enabled)
         }
     }
 
@@ -401,16 +401,6 @@ struct ContentView: View {
                 ForEach(Appearance.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
-        }
-        HStack {
-            Text("Version \(model.status.version)").font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Button("Uninstall…") { model.askedToUninstall = true }.disabled(model.working != nil)
-        }
-        .confirmationDialog("Remove localdns from this Mac?", isPresented: $model.askedToUninstall) {
-            Button("Uninstall", role: .destructive, action: model.uninstall)
-        } message: {
-            Text("Your previous DNS servers are put back first. Then localdns, its settings and this app are removed. The project folder stays.")
         }
     }
 
@@ -525,7 +515,7 @@ struct ContentView: View {
         guard model.status.running else { return "This Mac uses its normal DNS." }
         guard model.status.inUse else { return "Switch it on to use it." }
         guard let stats = model.status.stats else { return "" }
-        return "\(stats.queries.formatted()) questions, \(stats.sent.formatted()) requests sent out"
+        return "\(stats.queries.formatted()) queries, \(stats.sent.formatted()) requests sent out"
     }
 
     private var blockingDetail: String {
@@ -545,7 +535,7 @@ struct UsageView: View {
                 line("Processor", stats.usage.cpuPercent.formatted(.number.precision(.fractionLength(2))) + "%", "Average, of one core")
                 line("Disk", bytes(stats.usage.diskBytes), "Saved answers and block lists")
                 line("Downloaded", bytes(stats.usage.receivedBytes), "Answers and block lists")
-                line("Uploaded", bytes(stats.usage.sentBytes), "Questions")
+                line("Uploaded", bytes(stats.usage.sentBytes), "Queries")
                 Divider()
                 Text("What you get").font(.subheadline.bold())
                 line("Answer from memory", milliseconds(stats.usage.memoryAnswerMs), "Average time")
@@ -604,7 +594,7 @@ struct ActivityView: View {
 
     private func summary(_ stats: Stats) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Questions from this Mac since \(Date(timeIntervalSince1970: stats.since).formatted(date: .abbreviated, time: .shortened))")
+            Text("Queries from this Mac since \(Date(timeIntervalSince1970: stats.since).formatted(date: .abbreviated, time: .shortened))")
                 .font(.subheadline.bold())
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 4) {
                 line("Answered from memory", stats.answers.fromMemory, of: stats.queries)
@@ -615,7 +605,7 @@ struct ActivityView: View {
                     line("Failed or refused", stats.answers.failed + stats.answers.refused, of: stats.queries)
                 }
                 Divider()
-                line("All questions", stats.queries, of: 0).bold()
+                line("All queries", stats.queries, of: 0).bold()
             }
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -694,7 +684,7 @@ struct WebsitesView: View {
     }
 
     static func columns(_ sheet: Sheet) -> [Column] {
-        let counts = [Column(title: "Questions", width: 75), Column(title: "From memory", width: 95),
+        let counts = [Column(title: "Queries", width: 75), Column(title: "From memory", width: 95),
                       Column(title: "Blocked", width: 65), Column(title: "Sent out", width: 70)]
         switch sheet {
         case .websites: return [Column(title: "Website", width: 250)] + counts
@@ -804,8 +794,8 @@ struct Spreadsheet: NSViewRepresentable {
                 }
                 unsorted = new.rows
                 rows = []
-                let questions = columns.firstIndex { $0.title == "Questions" } ?? 0
-                table.sortDescriptors = [NSSortDescriptor(key: String(questions), ascending: false)]
+                let queries = columns.firstIndex { $0.title == "Queries" } ?? 0
+                table.sortDescriptors = [NSSortDescriptor(key: String(queries), ascending: false)]
                 sort(table)
                 table.sizeLastColumnToFit()
             } else if new.rows != unsorted {
@@ -956,10 +946,70 @@ final class MenuRow: NSView {
     }
 }
 
+// MARK: - Updates
+
+/// A newer version, as GitHub describes it.
+struct Update {
+    static let latest = URL(string: "https://api.github.com/repos/bithubakkount/dns/releases/latest")!
+    private static let downloads = "https://github.com/bithubakkount/dns/releases/download/"
+
+    var version: String
+    var package: URL
+    var sha256: String
+
+    private struct Release: Decodable {
+        struct Asset: Decodable {
+            var name: String
+            var browserDownloadUrl: String
+            var digest: String?
+        }
+        var tagName: String
+        var assets: [Asset]
+    }
+
+    /// Returns nil if the latest release is not newer than current.
+    static func parse(_ data: Data, current: String) throws -> Update? {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let release = try decoder.decode(Release.self, from: data)
+        let version = release.tagName.hasPrefix("v") ? String(release.tagName.dropFirst()) : release.tagName
+        guard version.compare(current, options: .numeric) == .orderedDescending else { return nil }
+        guard let asset = release.assets.first(where: { $0.name == "localdns.pkg" }), asset.browserDownloadUrl.hasPrefix(downloads),
+              let url = URL(string: asset.browserDownloadUrl), let digest = asset.digest, digest.hasPrefix("sha256:") else {
+            throw Failure(message: "Version \(version) has no installer that can be checked.")
+        }
+        return Update(version: version, package: url, sha256: String(digest.dropFirst("sha256:".count)))
+    }
+
+    static func check(current: String) async throws -> Update? {
+        var request = URLRequest(url: latest, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 { return nil } // nothing published yet
+        guard status == 200 else { throw Failure(message: "GitHub answered with error \(status). Try again later.") }
+        return try parse(data, current: current)
+    }
+
+    /// Downloads the installer and returns it only if it is the published file.
+    func download() async throws -> URL {
+        let (file, response) = try await URLSession.shared.download(from: package)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Failure(message: "The download failed. Try again later.") }
+        let hash = SHA256.hash(data: try Data(contentsOf: file)).map { String(format: "%02x", $0) }.joined()
+        guard hash == sha256 else { throw Failure(message: "The download is damaged, so it was not opened.") }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let target = folder.appendingPathComponent("localdns.pkg")
+        try FileManager.default.moveItem(at: file, to: target)
+        return target
+    }
+}
+
 /// The menu bar icon and the window. Closing the window leaves the icon.
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate, NSMenuItemValidation {
     let model = Model()
+    private var updating = false
     private(set) var icon: NSStatusItem?
     private(set) var window: NSWindow?
     private var watching: Set<AnyCancellable> = []
@@ -1072,17 +1122,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         Task { await model.refresh() }
     }
 
+    private func ask(_ title: String, _ text: String, buttons: [String] = ["OK"]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        buttons.forEach { alert.addButton(withTitle: $0) }
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    @objc func checkForUpdates() {
+        guard !updating else { return }
+        updating = true
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        Task {
+            defer { updating = false }
+            do {
+                guard let update = try await Update.check(current: current) else {
+                    _ = ask("localdns is up to date", "You have version \(current).")
+                    return
+                }
+                guard ask("Version \(update.version) is available", "You have version \(current). The installer opens after the download.",
+                          buttons: ["Download and Install", "Later"]) else { return }
+                NSWorkspace.shared.open(try await update.download())
+            } catch {
+                _ = ask("Could not check for updates", (error as? Failure)?.message ?? error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func uninstall() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Remove localdns from this Mac?"
+        alert.informativeText = "Your previous DNS servers are put back first. Then localdns, its settings and this app are removed."
+        alert.addButton(withTitle: "Cancel") // first, so that Return does not uninstall
+        alert.addButton(withTitle: "Uninstall").hasDestructiveAction = true
+        if alert.runModal() == .alertSecondButtonReturn { model.uninstall() }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(uninstall): return model.installed && model.working == nil
+        case #selector(checkForUpdates): return !updating
+        default: return true
+        }
+    }
+
     private func mainMenu() -> NSMenu {
         func menu(_ title: String, _ items: [(String, Selector, String)]) -> NSMenuItem {
             let menu = NSMenu(title: title)
-            for (title, action, key) in items { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+            for (title, action, key) in items {
+                if title == "-" { menu.addItem(.separator()) } else { menu.addItem(withTitle: title, action: action, keyEquivalent: key) }
+            }
             let item = NSMenuItem()
             item.submenu = menu
             return item
         }
+        let line = ("-", #selector(NSApplication.hide(_:)), "")
         let main = NSMenu()
         main.addItem(menu("localdns", [
+            ("About localdns", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+            ("Check for Updates…", #selector(checkForUpdates), ""),
+            line,
             ("Hide localdns", #selector(NSApplication.hide(_:)), "h"),
+            line,
+            ("Uninstall localdns…", #selector(uninstall), ""),
             ("Quit localdns App", #selector(NSApplication.terminate(_:)), "q"),
         ]))
         main.addItem(menu("Edit", [
@@ -1117,6 +1221,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let shown = menu.items.compactMap { $0.view as? MenuRow }.dropFirst().map(\.on)
         let status = model.status
         try expect(shown == [status.running && status.inUse, status.tor, status.dnssec, status.blockAds], "switches show \(shown)")
+        let own = NSApplication.shared.mainMenu?.items.first?.submenu
+        own?.update()
+        for title in ["Check for Updates…", "Uninstall localdns…"] {
+            guard let item = own?.items.first(where: { $0.title == title }), let action = item.action else { throw Failure(message: "window test: no \(title)") }
+            try expect(item.isEnabled && NSApplication.shared.target(forAction: action) as? AppDelegate === self, "\(title) does nothing")
+        }
         var pressed = 0
         _ = MenuRow(title: "x", on: false, enabled: true) { pressed += 1 }.accessibilityPerformPress()
         _ = MenuRow(title: "x", on: false, enabled: false) { pressed += 10 }.accessibilityPerformPress()
@@ -1194,6 +1304,16 @@ func selfTest() throws {
     func names(_ rows: [[Cell]]) -> String { rows.map { $0[0].shown }.joined() }
     guard names(sorted(rows, by: 1, ascending: false)) == "cab", names(sorted(rows, by: 1, ascending: true)) == "abc",
           names(sorted(rows, by: 0, ascending: false)) == "cba" else { throw Failure(message: "wrong order") }
+    func release(_ tag: String, _ url: String, _ digest: String) -> Data {
+        Data("{\"tag_name\":\"\(tag)\",\"assets\":[{\"name\":\"localdns.pkg\",\"browser_download_url\":\"\(url)\",\"digest\":\(digest)}]}".utf8)
+    }
+    let real = "https://github.com/bithubakkount/dns/releases/download/v0.10.0/localdns.pkg"
+    guard try Update.parse(release("v0.10.0", real, "\"sha256:ab\""), current: "0.9.0")?.sha256 == "ab",
+          try Update.parse(release("v0.10.0", real, "\"sha256:ab\""), current: "0.10.0") == nil,
+          try Update.parse(release("v0.9.0", real, "\"sha256:ab\""), current: "0.10.0") == nil,
+          (try? Update.parse(release("v0.10.0", real, "null"), current: "0.9.0")) == nil,
+          (try? Update.parse(release("v0.10.0", "https://example.com/localdns.pkg", "\"sha256:ab\""), current: "0.9.0")) == nil
+    else { throw Failure(message: "wrong update") }
     do {
         _ = try run("/bin/sh", ["-c", "echo reason >&2; exit 3"])
         throw Failure(message: "a failing command counted as success")
@@ -1212,6 +1332,18 @@ enum Main {
             case "--status": // shows that the app understands the installed command
                 let status = try Status.parse(run(tool, ["status", "--json"]))
                 print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) lists=\(status.blockLists.count) remember=\(status.rememberSeconds) queries=\(status.stats?.queries ?? -1) sent=\(status.stats?.sent ?? -1) sites=\(status.activity?.sites.count ?? -1) memory=\(status.stats?.usage.memoryBytes ?? -1)")
+            case "--test-update": // as if this version was installed; downloads, but installs nothing
+                Task {
+                    do {
+                        guard let update = try await Update.check(current: arguments[2]) else { throw Failure(message: "no update") }
+                        print("version \(update.version) is at \(try await update.download().path)")
+                        exit(0)
+                    } catch {
+                        print((error as? Failure)?.message ?? "\(error)")
+                        exit(1)
+                    }
+                }
+                RunLoop.main.run()
             case "--icon":
                 NSApplication.shared.setActivationPolicy(.prohibited)
                 try savePicture(of: Icon(), to: arguments[2])

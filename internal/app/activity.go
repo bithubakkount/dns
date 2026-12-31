@@ -295,7 +295,7 @@ func PrintActivity(w io.Writer, st Status) {
 		n    uint64
 		what string
 	}{
-		{s.Queries, "questions from this computer"}, {s.Answers.FromMemory, "  answered from memory"},
+		{s.Queries, "queries from this computer"}, {s.Answers.FromMemory, "  answered from memory"},
 		{s.Answers.Blocked, "  blocked"}, {s.Answers.Local, "  answered by localdns itself"},
 		{s.Answers.Asked, "  had to be looked up"}, {s.Answers.Failed + s.Answers.Refused, "  failed or refused"},
 		{s.Sent, "requests sent out, including refreshes and retries"},
@@ -310,7 +310,7 @@ func PrintActivity(w io.Writer, st Status) {
 		return
 	}
 	table := func(title string) {
-		fmt.Fprintf(w, "\n%-36s %9s %9s %9s %9s\n", title, "questions", "memory", "blocked", "sent out")
+		fmt.Fprintf(w, "\n%-36s %9s %9s %9s %9s\n", title, "queries", "memory", "blocked", "sent out")
 	}
 	row := func(name string, c Counts) {
 		fmt.Fprintf(w, "%-36s %9d %9d %9d %9d\n", name, c.Questions, c.FromMemory, c.Blocked, c.Sent)

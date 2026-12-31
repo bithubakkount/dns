@@ -31,7 +31,7 @@ plain.example.org
 com
 two words
 example.org/path
-`), set)
+`), func(name string) { set[name] = struct{}{} })
 	if err != nil {
 		t.Fatal(err)
 	}

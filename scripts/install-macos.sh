@@ -124,24 +124,7 @@ if command -v brew >/dev/null && brew list --formula localdns >/dev/null 2>&1; t
   echo "Removing the older Homebrew copy (its settings file is kept)"
   brew uninstall --formula localdns || echo "Could not remove it. Do that by hand: brew uninstall localdns" >&2
 fi
-root tee "$PLIST" >/dev/null <<END
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key>
-  <array><string>$BIN</string><string>--config</string><string>$CONFIG</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>Umask</key><integer>63</integer>
-  <key>StandardOutPath</key><string>$LOG</string>
-  <key>StandardErrorPath</key><string>$LOG</string>
-</dict>
-</plist>
-END
-root chown root:wheel "$PLIST"
-root chmod 644 "$PLIST"
+root install -o root -g wheel -m 644 "configs/$LABEL.plist" "$PLIST"
 # The log can contain names of sites, so other users of this Mac cannot read it.
 root touch "$LOG"
 root chown root:admin "$LOG"
@@ -158,7 +141,7 @@ if [ "$APP" = yes ]; then
   # The app stays open in the menu bar, so an open one would remain the old one.
   REOPEN=no
   if pkill -x localdns-app; then REOPEN=yes; fi
-  rm -rf /Applications/localdns.app
+  root rm -rf /Applications/localdns.app # root's, if it came from the package
   mv bin/localdns.app /Applications/ # moved, or Spotlight would find two
   if [ "$REOPEN" = yes ]; then open /Applications/localdns.app || true; fi
   echo "The desktop app is in your Applications folder."

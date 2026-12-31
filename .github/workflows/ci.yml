@@ -219,6 +219,36 @@ jobs:
           test ! -e /Library/PrivilegedHelperTools/localdns && test ! -e /Applications/localdns.app
           networksetup -getdnsservers Ethernet | tee /dev/stderr | grep -v 127.0.0.1
           curl -fsS -o /dev/null https://example.org
+      - name: The installer that people download
+        run: |
+          pkill -x localdns-app || true
+          sh scripts/build-package.sh
+          sh scripts/build-app.sh # another copy, which must not be updated instead
+          sudo installer -pkg bin/localdns.pkg -target /
+          sleep 5
+          lipo -archs /Library/PrivilegedHelperTools/localdns /Applications/localdns.app/Contents/MacOS/localdns-app || true
+          app=/Applications/localdns.app/Contents/MacOS/localdns-app
+          file "$app" | grep x86_64 && file /Library/PrivilegedHelperTools/localdns | grep x86_64
+          grep -c '^====' /Applications/localdns.app/Contents/Resources/licenses-of-others.txt
+          "$app" --self-test
+          "$app" --status | tee /dev/stderr | grep 'running=true in_use=true tor=false block_ads=false'
+          pgrep -x localdns-app
+          stat -f '%Su %Lp' /Library/PrivilegedHelperTools/localdns /Library/LaunchDaemons/io.github.bithubakkount.localdns.plist | tee /dev/stderr | grep -v '^root [67][45][45]$' && exit 1
+          curl -fsS -o /dev/null https://example.com
+      - name: Updating with it keeps the settings, and off stays off
+        run: |
+          app=/Applications/localdns.app/Contents/MacOS/localdns-app
+          sudo localdns remember 1d && sudo localdns restart
+          sudo installer -pkg bin/localdns.pkg -target /
+          "$app" --status | tee /dev/stderr | grep 'running=true in_use=true .*remember=86400'
+          sudo localdns stop
+          sudo installer -pkg bin/localdns.pkg -target /
+          "$app" --status | tee /dev/stderr | grep 'running=false in_use=false'
+          curl -fsS -o /dev/null https://example.com
+          sudo localdns start && sudo localdns uninstall && sleep 2
+          test ! -e /Applications/localdns.app && test ! -e /etc/localdns
+          ! pkgutil --pkg-info io.github.bithubakkount.localdns.pkg
+          curl -fsS -o /dev/null https://example.org
       - if: failure()
         run: sudo cat /var/log/localdns.log; scutil --dns | head -20
 
@@ -251,3 +281,31 @@ jobs:
         with:
           go-version: stable
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  # Publishes the installer when master has a version that is not published yet.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    needs: [test, macos, end-to-end, end-to-end-macos, vulnerabilities]
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false # nothing that another run left behind may end up in it
+      - run: |
+          version="$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/app/server.go)"
+          if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is already published"; exit 0; fi
+          sh scripts/build-package.sh
+          awk -v h="## Changes in $version" '$0 == h {on=1; next} /^## / {on=0} on' README.md > /tmp/notes
+          printf '\nHow to open it: https://github.com/%s#download\n' "$GITHUB_REPOSITORY" >> /tmp/notes
+          gh release create "v$version" bin/localdns.pkg --target "$GITHUB_SHA" --title "localdns $version" --notes-file /tmp/notes
+          # Find and download it as the app does.
+          sudo installer -pkg bin/localdns.pkg -target /
+          sleep 5 && /Applications/localdns.app/Contents/MacOS/localdns-app --test-update 0.0.1

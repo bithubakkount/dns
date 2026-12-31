@@ -1,0 +1,5 @@
+localdns remembers where websites are, so that your Mac asks for it less often, and encrypts the lookups that remain.
+
+This installs localdns, starts it, and makes this Mac use it for DNS. It changes your DNS setting only after localdns has answered. You can turn it off or remove it in the app at any time, which puts your previous setting back.
+
+This is a personal project without any outside review. Use it at your own risk. All rights reserved: using it needs permission from the owner, see https://github.com/bithubakkount/dns

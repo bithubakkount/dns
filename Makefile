@@ -1,9 +1,9 @@
 APP=localdns
-VERSION?=0.5.0
+VERSION?=0.6.0
 LDFLAGS=-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)
 PLATFORMS=darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 
-.PHONY: build install app try doctor test race fuzz fmt vet check clean release
+.PHONY: build install app package try doctor test race fuzz fmt vet check clean release
 
 # Builds for the machine you are on.
 build:
@@ -20,6 +20,10 @@ install:
 # Builds the macOS desktop app.
 app:
 	sh scripts/build-app.sh
+
+# Builds bin/localdns.pkg, the installer that people download.
+package:
+	sh scripts/build-package.sh
 
 doctor: build
 	./bin/$(APP) doctor

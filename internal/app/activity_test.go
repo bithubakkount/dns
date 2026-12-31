@@ -53,7 +53,7 @@ func TestEveryQuestionIsCountedOnce(t *testing.T) {
 	}
 	var out bytes.Buffer
 	PrintActivity(&out, st)
-	for _, w := range []string{"9 questions from this computer", "shop.test", "Images", "Ads and trackers"} {
+	for _, w := range []string{"9 queries from this computer", "shop.test", "Images", "Ads and trackers"} {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("missing %q in:\n%s", w, &out)
 		}
