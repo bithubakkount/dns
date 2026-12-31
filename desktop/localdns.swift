@@ -1371,7 +1371,7 @@ enum Main {
                 print("self-test OK")
             case "--status": // shows that the app understands the installed command
                 let status = try Status.parse(run(tool, ["status", "--json"]))
-                print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) tor_included=\(status.torIncluded) tor_installed=\(status.torInstalled) lists=\(status.blockLists.count) remember=\(status.rememberSeconds) queries=\(status.stats?.queries ?? -1) sent=\(status.stats?.sent ?? -1) sites=\(status.activity?.sites.count ?? -1) memory=\(status.stats?.usage.memoryBytes ?? -1)")
+                print("running=\(status.running) in_use=\(status.inUse) tor=\(status.tor) block_ads=\(status.blockAds) lists=\(status.blockLists.count) remember=\(status.rememberSeconds) tor_included=\(status.torIncluded) tor_installed=\(status.torInstalled) queries=\(status.stats?.queries ?? -1) sent=\(status.stats?.sent ?? -1) sites=\(status.activity?.sites.count ?? -1) memory=\(status.stats?.usage.memoryBytes ?? -1)")
             case "--test-update": // as if this version was installed; downloads, but installs nothing
                 Task {
                     do {
