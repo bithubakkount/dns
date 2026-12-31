@@ -165,6 +165,8 @@ jobs:
           sudo stat -f '%Su %Lp' /var/db/localdns/cache | grep 'root 600'
       - name: Memory, processor, disk and internet use
         run: |
+          # Something to measure: a name that cannot be in memory yet, twice.
+          for _ in 1 2; do dig "new-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.example.com" | grep 'status: NXDOMAIN'; done
           localdns usage
           /Applications/localdns.app/Contents/MacOS/localdns-app --status | grep -E 'memory=[0-9]{7,9}$'
           test "$(localdns status --json | python3 -c 'import json,sys; u=json.load(sys.stdin)["stats"]["usage"]; print(u["memory_bytes"] < 200e6 and u["received_bytes"] > 1000 and u["lookup_answer_ms"] > 0)')" = True
