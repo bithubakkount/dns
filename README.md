@@ -6,6 +6,9 @@ USE ON A LOCAL MACHINE THAT I OWN. THE CODE AND THIS README ARE WRITTEN BY AI, A
 THE README READS LIKE AI WRITING FOR AI. I JUST SAY "AI, BUILD ME SOMETHING". USE AT
 YOUR OWN RISK.*
 
+**Not open source.** All rights reserved. Using it needs permission: see
+[LICENSE](LICENSE).
+
 # localdns
 
 A small DNS resolver that runs on your own computer. It remembers answers, so
@@ -24,6 +27,8 @@ do go out. Made for macOS, and also runs on Linux.
 - `localdns doctor` tells you whether it really works
 
 ## Try it
+
+These steps are for the owner and people with permission.
 
 This needs no root and changes nothing on your system.
 
@@ -289,4 +294,6 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+All rights reserved. You may read the code here, but you need written permission
+to use, copy, change or sell it. See [LICENSE](LICENSE). Versions up to commit
+`a6fbe61` were published under the MIT License and stay under it.
