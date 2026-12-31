@@ -171,7 +171,7 @@ RESULT=0
 "$BIN" doctor --config "$CONFIG" || RESULT=$?
 cat <<'END'
 
-localdns is a personal project. If it is useful to you, please consider
+localdns is a personal project. All rights reserved. If it is useful to you, please consider
 donating Bitcoin: bc1qe4cqw40y9uyaa666kk2ntga4a4hj32628ttgj5
 Use at your own risk.
 END
