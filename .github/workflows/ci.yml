@@ -238,7 +238,7 @@ jobs:
       - name: Updating with it keeps the settings, and off stays off
         run: |
           app=/Applications/localdns.app/Contents/MacOS/localdns-app
-          sudo localdns remember 1d && sudo localdns restart
+          sudo localdns remember 24h && sudo localdns restart
           sudo installer -pkg bin/localdns.pkg -target /
           "$app" --status | tee /dev/stderr | grep 'running=true in_use=true .*remember=86400'
           sudo localdns stop
