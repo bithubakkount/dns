@@ -358,6 +358,7 @@ func GetStatus(cfg Config) Status {
 	}
 	st.Running = true
 	if stats, err := fetchStats(cfg); err == nil {
+		stats.Usage.MemoryBytes = memoryOf(stats.Usage.PID)
 		st.Stats = &stats
 	}
 	var activity Activity

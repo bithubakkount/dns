@@ -404,10 +404,12 @@ func (s *Server) exchangeDNS(ctx context.Context, network string, u *upstream, m
 	if network == "tcp-tls" {
 		client.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: u.serverName, RootCAs: s.tlsRoots}
 	}
+	s.traffic.sent.Add(int64(msg.Len()))
 	in, _, err := client.ExchangeContext(ctx, msg, u.addr)
 	if err != nil {
 		return nil, err
 	}
+	s.traffic.received.Add(int64(in.Len()))
 	return in, nil
 }
 
@@ -456,7 +458,7 @@ func (s *Server) dohClient() *http.Client {
 	s.dohOnce.Do(func() {
 		transport := &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
-			DialContext:           s.dialer.DialContext,
+			DialContext:           s.traffic.counted(s.dialer.DialContext),
 			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: s.tlsRoots},
 			ForceAttemptHTTP2:     true,
 			HTTP2:                 &http.HTTP2Config{SendPingTimeout: 15 * time.Second, PingTimeout: 5 * time.Second},

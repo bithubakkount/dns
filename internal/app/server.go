@@ -44,6 +44,8 @@ type Server struct {
 	listFile                     *cacheFile
 	validator                    *validator // nil unless signatures are checked here
 	bogus                        atomic.Uint64
+	traffic                      traffic
+	memoryTime, lookupTime       average
 	listsLoaded                  time.Time
 	acl                          []*net.IPNet
 	lookups                      chan struct{} // limits how many run at the same time
@@ -406,6 +408,7 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 		s.block(w, r)
 		return
 	}
+	asked := time.Now()
 	msg, memory, err := s.lookupFrom(ctx, r.Question[0], wantsDNSSEC(r), r.CheckingDisabled)
 	if err != nil {
 		s.logger.Debug("lookup failed", "name", r.Question[0].Name, "error", err)
@@ -419,8 +422,10 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 	}
 	if memory {
 		done(fromMemory)
+		s.memoryTime.add(time.Since(asked))
 	} else {
 		done(askedUpstream)
+		s.lookupTime.add(time.Since(asked))
 	}
 	s.reply(w, r, msg)
 }
@@ -772,6 +777,7 @@ type Stats struct {
 	OldAnswersUsed   uint64          `json:"old_answers_used"`
 	Restored         int             `json:"restored"` // answers remembered from before the restart
 	RunningAsRoot    bool            `json:"running_as_root"`
+	Usage            Usage           `json:"usage"`
 	Tor              bool            `json:"tor"`
 	Upstreams        []UpstreamStats `json:"upstreams"`
 }
@@ -782,7 +788,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Queries: s.total.Load(), CacheHits: s.hits.Load(), CacheMisses: s.misses.Load(),
 		Refused: s.refused.Load(), UpstreamFailures: s.upstreamFails.Load(),
 		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), BlockLists: *s.blocker.lists.Load(), OldAnswersUsed: s.rescued.Load(), Restored: int(s.restored.Load()), Since: s.since.Load(), Answers: s.tally.report(), Sent: s.sent.Load(),
-		RebindsBlocked: s.rebinds.Load(), Bogus: s.bogus.Load(), DNSSEC: s.validator != nil, RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor,
+		RebindsBlocked: s.rebinds.Load(), Bogus: s.bogus.Load(), DNSSEC: s.validator != nil, RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor, Usage: s.usage(),
 	}
 	if n := st.CacheHits + st.CacheMisses; n > 0 {
 		st.HitRatePercent = math.Round(1000*float64(st.CacheHits)/float64(n)) / 10
