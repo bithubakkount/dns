@@ -207,11 +207,6 @@ jobs:
           localdns usage
           # The times without Tor must have survived the switch.
           test "$(localdns status --json | python3 -c 'import json,sys; u=json.load(sys.stdin)["stats"]["usage"]; print(u["lookup_direct"]["count"] > 1 and u["lookup_tor"]["count"] > 0)')" = True
-      - name: Picture
-        run: |
-          pkill -x localdns-app; /Applications/localdns.app/Contents/MacOS/localdns-app --open-menu &
-          sleep 9; screencapture -x /tmp/a.png; pkill -9 -x localdns-app
-          sips -Z 1900 /tmp/a.png >/dev/null; echo "PNG1 $(base64 -i /tmp/a.png | tr -d '\n')"
       - name: Uninstalling leaves working DNS
         run: |
           sh scripts/uninstall.sh

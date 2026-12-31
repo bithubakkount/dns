@@ -940,7 +940,7 @@ final class MenuRow: NSView {
         guard light == nil else { return }
 
         let track = NSRect(x: bounds.maxX - 14 - 32, y: middle - 9, width: 32, height: 18)
-        (on ? NSColor.systemGreen : NSColor.tertiaryLabelColor).withAlphaComponent(enabled ? (on ? 1 : 0.45) : 0.25).setFill()
+        (on ? NSColor.systemGreen : NSColor.systemGray).withAlphaComponent(enabled ? (on ? 1 : 0.5) : 0.25).setFill()
         NSBezierPath(roundedRect: track, xRadius: 9, yRadius: 9).fill()
         NSColor.white.setFill()
         NSBezierPath(ovalIn: NSRect(x: on ? track.maxX - 16 : track.minX + 2, y: track.minY + 2, width: 14, height: 14)).fill()
@@ -1064,7 +1064,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         toggle("Use DNSSEC", status.dnssec, model.setChecking)
         toggle("Block Ads", status.blockAds, model.setBlocking)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "More…", action: #selector(showWindow), keyEquivalent: "").target = self
+        let more = menu.addItem(withTitle: "More…", action: #selector(showWindow), keyEquivalent: "")
+        more.target = self
+        more.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
         let quit = menu.addItem(withTitle: "Quit App", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quit.toolTip = "Only removes this icon. localdns stays as it is."
         Task { await model.refresh() }
@@ -1268,9 +1270,6 @@ enum Main {
                             exit(1)
                         }
                     }
-                }
-                if arguments.contains("--open-menu") { // TEMPORARY
-                    Task { try? await Task.sleep(for: .seconds(4)); delegate.icon?.button?.performClick(nil) }
                 }
                 withExtendedLifetime(delegate) { app.run() }
             }
