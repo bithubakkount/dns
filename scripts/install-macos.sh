@@ -155,8 +155,12 @@ fi
 rm -f "$OLD_RECORD"
 
 if [ "$APP" = yes ]; then
+  # The app stays open in the menu bar, so an open one would remain the old one.
+  REOPEN=no
+  if pkill -x localdns-app; then REOPEN=yes; fi
   rm -rf /Applications/localdns.app
-  cp -R bin/localdns.app /Applications/
+  mv bin/localdns.app /Applications/ # moved, or Spotlight would find two
+  if [ "$REOPEN" = yes ]; then open /Applications/localdns.app || true; fi
   echo "The desktop app is in your Applications folder."
 fi
 

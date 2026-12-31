@@ -67,6 +67,10 @@ on and off, turns Tor and ad blocking on and off, manages block lists, sets how
 long answers are kept, and shows how lookups were answered and what localdns
 itself uses. Every change asks for your password, because it affects the whole Mac.
 
+Closing the window leaves an icon in the menu bar. Its menu connects and
+disconnects, and **More…** opens the window again. The list of websites is in a
+drawer on the right, and Settings has a light and a dark mode.
+
 The same from Terminal:
 
 ```bash

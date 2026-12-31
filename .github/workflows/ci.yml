@@ -156,6 +156,7 @@ jobs:
           "$app" --self-test
           "$app" --status | tee /dev/stderr | grep 'running=true in_use=true tor=false block_ads=false lists=1 remember=3600 .* sites=-1'
           codesign --verify /Applications/localdns.app
+          "$app" --window-test
           open /Applications/localdns.app && sleep 5 && pgrep localdns-app
       - name: Restarting keeps the cache
         run: |
@@ -192,7 +193,11 @@ jobs:
           test "$(dig +short doubleclick.net)" = 0.0.0.0
           sudo localdns block off && sudo localdns restart && test "$(dig +short doubleclick.net)" != 0.0.0.0
       - name: Updating an installed copy works too
-        run: sh scripts/install-macos.sh
+        run: |
+          old="$(pgrep -x localdns-app)"
+          sh scripts/install-macos.sh
+          sleep 5 && new="$(pgrep -x localdns-app)" && test "$old" != "$new"
+          test ! -e bin/localdns.app
       - name: Switching to Tor installs and starts it (needs the public Tor network)
         continue-on-error: true
         run: |
