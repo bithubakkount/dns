@@ -7,8 +7,13 @@ VERSION="$(sed -n 's/^var Version = "\(.*\)"/\1/p' internal/app/server.go)"
 APP=bin/localdns.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
-  -o "$APP/Contents/MacOS/localdns-app" desktop/localdns.swift
+PARTS="$(mktemp -d)"
+for arch in ${ARCHS:-$(uname -m)}; do
+  swiftc -O -parse-as-library -swift-version 5 -target "$arch-apple-macos13.0" \
+    -o "$PARTS/$arch" desktop/localdns.swift
+done
+lipo -create "$PARTS"/* -output "$APP/Contents/MacOS/localdns-app"
+if [ -n "${EXTRA:-}" ]; then cp "$EXTRA"/* "$APP/Contents/Resources/"; fi
 
 ICONS="$(mktemp -d)/icon.iconset"
 mkdir "$ICONS"

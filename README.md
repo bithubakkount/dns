@@ -26,6 +26,22 @@ do go out. Made for macOS, and also runs on Linux.
 - A small Mac app to switch it on and off, use Tor, and manage block lists
 - `localdns doctor` tells you whether it really works
 
+## Download
+
+[<img src="docs/download.svg" alt="Download for Mac" width="260">](https://github.com/bithubakkount/dns/releases/latest/download/localdns.pkg)
+
+For macOS 13 or newer, on Apple and Intel Macs. No Terminal needed:
+
+1. Open the downloaded `localdns.pkg`. macOS says that it cannot check it, because
+   it is not signed with a paid Apple membership. Click **Done**.
+2. Open **System Settings → Privacy & Security**, scroll down, and click **Open
+   Anyway** next to `localdns.pkg`.
+3. Follow the installer. It asks for your password once. localdns then appears as a
+   signpost in the menu bar.
+
+In the app, the **localdns** menu next to the Apple menu has **Check for Updates…**
+and **Uninstall localdns…**. Using Tor also needs Tor itself: `brew install tor`.
+
 ## Try it
 
 These steps are for the owner and people with permission.
@@ -47,7 +63,7 @@ dig @127.0.0.1 -p 5300 example.com
 
 ## Use it for real (macOS)
 
-From the cloned folder:
+From the cloned folder, to build it yourself:
 
 ```bash
 sh scripts/install-macos.sh
@@ -58,8 +74,8 @@ points your current connection at it, and runs `localdns doctor`. It changes
 your DNS settings only once localdns is answering.
 
 - Update: `git pull && sh scripts/install-macos.sh`
-- Remove: `sudo localdns uninstall`, or the button in the app's Settings. It puts
-  your previous DNS servers back. `sh scripts/uninstall.sh` keeps your settings.
+- Remove: **Uninstall localdns…** in the app's menu, or `sudo localdns uninstall`. It
+  puts your previous DNS servers back. `sh scripts/uninstall.sh` keeps your settings.
 
 ### The app
 
@@ -273,6 +289,13 @@ write to Redis can redirect any site.
 
 `make check` runs formatting, vet and tests; `make race` and `make fuzz` do more.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Changes in 0.6.0
+
+- New: an installer to download, and **Check for Updates…** in the app's menu.
+- **Uninstall localdns…** moved from Settings to the app's menu.
+- Block lists use about a tenth of the memory.
+- The app says queries instead of questions.
 
 ## Changes in 0.5.0
 
