@@ -16,6 +16,11 @@ block_lists: ["https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"
 # Change it with: sudo localdns remember 1h
 remember: 1h
 
+# Check DNSSEC signatures here, so that not even the DNS provider can change
+# answers of signed domains. Costs extra requests for every new domain. Without
+# it the provider checks. Change it with: sudo localdns dnssec on
+dnssec: false
+
 # Count lookups per website, for "localdns activity" and the app. The list shows
 # what you do online. It stays in memory and is gone after a restart.
 record_names: false

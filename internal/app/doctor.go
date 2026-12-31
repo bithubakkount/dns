@@ -79,6 +79,24 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 		}
 	}
 
+	if cfg.DNSSEC && reachable > 0 {
+		// Ask for the forged answer itself, so that only the check here can catch it.
+		ctx, cancel := context.WithTimeout(context.Background(), s.lookupBudget())
+		v := newValidator(s.askSigned(true))
+		msg, err := v.ask(ctx, badSignature, dns.TypeA)
+		if err == nil {
+			_, err = v.check(ctx, dns.Question{Name: badSignature, Qtype: dns.TypeA, Qclass: dns.ClassINET}, msg)
+		}
+		cancel()
+		switch {
+		case isBogus(err):
+			ok("localdns itself rejects forged DNSSEC signatures")
+		case err == nil:
+			fail("report this as a bug", "localdns accepted a forged DNSSEC signature")
+		default:
+			note("the DNSSEC check could not be tested: %v", err)
+		}
+	}
 	// One slow server is what the others are for. Only none at all is a failure.
 	for _, report := range failures {
 		report()

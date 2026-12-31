@@ -48,7 +48,7 @@ func TestScrubDropsUnrelatedRecords(t *testing.T) {
 
 func TestForgedUDPReplyIsNotTrusted(t *testing.T) {
 	up := newUpstream(t, answerA("203.0.113.1"))
-	up.changesCase = true // a reply that does not repeat the name as it was sent
+	up.changesCase.Store(true) // a reply that does not repeat the name as it was sent
 	s := newTestServer(t, testConfig(t, "", up.addr))
 	q := question("some-long-name-with-many-letters.test.", dns.TypeA).Question[0]
 	m, err := s.lookup(context.Background(), q, false, false)

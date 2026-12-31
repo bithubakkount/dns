@@ -74,6 +74,38 @@ jobs:
           curl -fsS http://127.0.0.1:8054/stats
           test "$(dig +short @127.0.0.1 -p 5300 doubleclick.net)" = 0.0.0.0
           test "$(dig +short @127.0.0.1 -p 5300 example.com)" != 0.0.0.0
+      - name: DNSSEC against the real internet
+        run: |
+          ./bin/localdns dnssec on --config /tmp/dnssec.yaml
+          ./bin/localdns --config /tmp/dnssec.yaml --port 5301 --http-port 8056 2>/tmp/dnssec.log &
+          sleep 5
+          ./bin/localdns doctor --config /tmp/dnssec.yaml --port 5301 --http-port 8056 | tee /tmp/doctor || true
+          grep 'localdns itself rejects forged' /tmp/doctor
+          failed=0
+          # Signed and unsigned, large and small, different algorithms, and names that do not exist.
+          for name in example.com cloudflare.com ietf.org iana.org nic.cz nlnetlabs.nl isc.org verisign.com \
+              paypal.com nih.gov whitehouse.gov europa.eu switch.ch registro.br nic.ar debian.org fedoraproject.org \
+              google.com www.google.com apple.com www.apple.com microsoft.com www.microsoft.com amazon.com github.com \
+              githubusercontent.com wikipedia.org reddit.com netflix.com youtube.com facebook.com instagram.com \
+              x.com linkedin.com office.com icloud.com akamai.com fastly.com mercadolibre.com.ar afip.gob.ar \
+              lanacion.com.ar bbc.co.uk gov.uk spiegel.de lemonde.fr nic.fr denic.de kernel.org golang.org go.dev \
+              pkg.go.dev proton.me torproject.org mozilla.org stackoverflow.com nytimes.com stripe.com shopify.com \
+              cdn.jsdelivr.net fonts.gstatic.com s3.amazonaws.com d111111abcdef8.cloudfront.net \
+              no-such-name-1.example.com no-such-name-1.cloudflare.com no-such-name-1.ietf.org no-such-name-1.com \
+              no-such-name-1.nic.cz no-such-name-1.google.com no-such-name-1.debian.org no-such-name-1.gov; do
+            for type in A AAAA HTTPS; do
+              here=$(dig +time=15 +tries=1 @127.0.0.1 -p 5301 "$name" $type | sed -n 's/.*status: \([A-Z]*\).*/\1/p')
+              there=$(dig +time=5 +tries=3 @1.1.1.1 "$name" $type | sed -n 's/.*status: \([A-Z]*\).*/\1/p')
+              if [ "$here" != "$there" ]; then echo "DIFFERENT $name $type: here $here, Cloudflare $there"; failed=1; fi
+            done
+          done
+          for name in dnssec-failed.org rhybar.cz; do
+            dig +time=15 @127.0.0.1 -p 5301 "$name" A | grep 'status: SERVFAIL'
+          done
+          dig @127.0.0.1 -p 5301 ietf.org A | grep 'flags:.* ad'
+          curl -fsS http://127.0.0.1:8056/stats | grep -E '"(sent|queries|bogus)"'
+          cat /tmp/dnssec.log
+          exit $failed
       - run: curl -fsS -o /dev/null https://example.com
 
   # Installs it on a real Mac the way the README says, uses it, and removes it.

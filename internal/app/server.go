@@ -42,6 +42,8 @@ type Server struct {
 	forwards                     []forwardZone
 	cacheFile                    *cacheFile // nil when the cache is not kept
 	listFile                     *cacheFile
+	validator                    *validator // nil unless signatures are checked here
+	bogus                        atomic.Uint64
 	listsLoaded                  time.Time
 	acl                          []*net.IPNet
 	lookups                      chan struct{} // limits how many run at the same time
@@ -73,7 +75,7 @@ const (
 	// failureTTL is how long a failed lookup is not repeated (RFC 9520).
 	failureTTL = 5 * time.Second
 	// maxRebindLogs keeps a web page from filling the log.
-	maxRebindLogs = 200
+	maxRebindLogs = 200 // and the same for rejected answers
 )
 
 func NewServer(cfg Config) (*Server, error) {
@@ -105,6 +107,9 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, acl: mustCIDRs(cfg.ACL.Allow...), lookups: make(chan struct{}, maxLookups), failed: map[string]time.Time{}, blocker: newBlocker(cfg), forwards: forwards, asksHome: asksHome, upstreams: ups, dialer: bootstrapDialer(cfg.Upstreams.Bootstrap), started: time.Now(), cache: NewCache(cfg), logger: slog.New(h), limiter: rate.NewLimiter(rate.Limit(cfg.RateLimit.RequestsPerSecond), cfg.RateLimit.Burst), clientLimiter: newClientLimiter(cfg)}
 	s.since.Store(s.started.Unix())
+	if cfg.DNSSEC {
+		s.validator = newValidator(s.askSigned(false))
+	}
 	if cfg.RecordNames {
 		s.activity = &activityLog{names: map[string]*Counts{}}
 	}
@@ -493,6 +498,9 @@ func (s *Server) lookupFrom(ctx context.Context, q dns.Question, do, cd bool) (*
 
 func (s *Server) lookupRaw(ctx context.Context, q dns.Question, do, cd bool) (msg *dns.Msg, memory bool, err error) {
 	key := cacheKey(q, do, cd)
+	if s.checksSignatures(q, cd) {
+		key += ":checked" // never mix with answers from before it was turned on
+	}
 	if msg, stale, source := s.cache.Get(ctx, key); msg != nil {
 		s.hits.Add(1)
 		cacheHits.WithLabelValues(source, fmt.Sprint(stale)).Inc()
@@ -545,7 +553,8 @@ func (s *Server) resolve(ctx context.Context, key string, q dns.Question, do, cd
 	req := new(dns.Msg)
 	req.SetQuestion(dns.Fqdn(q.Name), q.Qtype)
 	req.CheckingDisabled = cd
-	req.SetEdns0(upstreamUDPSize, do)
+	check := s.checksSignatures(q, cd)
+	req.SetEdns0(upstreamUDPSize, do || check)
 
 	resp, err := s.exchange(ctx, req)
 	if err != nil {
@@ -557,8 +566,44 @@ func (s *Server) resolve(ctx context.Context, key string, q dns.Question, do, cd
 		return nil, err
 	}
 	scrub(resp, q.Name)
+	if check {
+		secure, err := s.validator.check(ctx, q, resp)
+		if err != nil {
+			s.noteFailed(key)
+			if isBogus(err) {
+				s.bogus.Add(1)
+				if s.rebindsLogged.Add(1) <= maxRebindLogs {
+					s.logger.Warn("rejected an answer", "name", q.Name, "error", err)
+				}
+			}
+			return nil, err
+		}
+		resp.AuthenticatedData = secure
+		if !do {
+			stripDNSSEC(resp, q.Qtype)
+		}
+	}
 	s.cache.Set(key, resp)
 	return resp, nil
+}
+
+// checksSignatures reports whether answers to q are validated here. Domains with
+// their own servers are private, and the public chain of trust ends before them.
+func (s *Server) checksSignatures(q dns.Question, cd bool) bool {
+	name := normalizeName(q.Name)
+	return s.validator != nil && !cd && s.forwardFor(name) == nil && !homeOnly.covers(name)
+}
+
+// askSigned returns the function that the validator gets keys and proofs with.
+// With uncheckedToo the provider also hands out what it would reject itself.
+func (s *Server) askSigned(uncheckedToo bool) func(context.Context, string, uint16) (*dns.Msg, error) {
+	return func(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
+		req := new(dns.Msg)
+		req.SetQuestion(dns.Fqdn(name), qtype)
+		req.CheckingDisabled = uncheckedToo
+		req.SetEdns0(upstreamUDPSize, true)
+		return s.exchange(ctx, req)
+	}
 }
 
 func (s *Server) failedRecently(key string) bool {
@@ -713,6 +758,8 @@ type Stats struct {
 	Refused          uint64          `json:"refused"`
 	UpstreamFailures uint64          `json:"upstream_failures"`
 	RebindsBlocked   uint64          `json:"rebinds_blocked"`
+	Bogus            uint64          `json:"bogus"` // answers with a wrong signature
+	DNSSEC           bool            `json:"dnssec"`
 	Blocked          uint64          `json:"blocked"`
 	BlockedDomains   int             `json:"blocked_domains"`
 	BlockLists       []ListStats     `json:"block_lists"`
@@ -729,7 +776,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		Queries: s.total.Load(), CacheHits: s.hits.Load(), CacheMisses: s.misses.Load(),
 		Refused: s.refused.Load(), UpstreamFailures: s.upstreamFails.Load(),
 		Blocked: s.blocked.Load(), BlockedDomains: s.blocker.size(), BlockLists: *s.blocker.lists.Load(), OldAnswersUsed: s.rescued.Load(), Restored: int(s.restored.Load()), Since: s.since.Load(), Answers: s.tally.report(), Sent: s.sent.Load(),
-		RebindsBlocked: s.rebinds.Load(), RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor,
+		RebindsBlocked: s.rebinds.Load(), Bogus: s.bogus.Load(), DNSSEC: s.validator != nil, RunningAsRoot: syscall.Geteuid() == 0, Tor: s.cfg.Tor,
 	}
 	if n := st.CacheHits + st.CacheMisses; n > 0 {
 		st.HitRatePercent = math.Round(1000*float64(st.CacheHits)/float64(n)) / 10

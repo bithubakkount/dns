@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ type fakeUpstream struct {
 	seen []*dns.Msg
 	net  []string
 
-	changesCase bool
+	changesCase atomic.Bool
 }
 
 func (f *fakeUpstream) count(name string) int {
@@ -70,7 +71,7 @@ func newUpstream(t *testing.T, handler func(r, m *dns.Msg) bool) *fakeUpstream {
 		if !handler(r, m) {
 			return
 		}
-		if m.Question[0].Name == r.Question[0].Name && !f.changesCase {
+		if m.Question[0].Name == r.Question[0].Name && !f.changesCase.Load() {
 			m.Question[0].Name = asked
 		}
 		if w.RemoteAddr().Network() == "udp" {

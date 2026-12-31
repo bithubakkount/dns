@@ -18,14 +18,21 @@ reproduce it. Only the latest release gets fixes.
 
 - **A compromise of localdns itself.** Root is only used to open port 53. Then it
   becomes `nobody`, permanently, before reading any packet.
+- **Forged answers over plain UDP.** Questions use a random source port, number and
+  letter case. TCP settles it if the case does not match.
+- **Unrelated records in an answer.** They are removed.
+- **Redirects.** DNS over HTTPS never follows them. Block lists only do so to
+  another encrypted address.
 - **DNS rebinding.** Private addresses are removed from public names, in A, AAAA,
   HTTPS and SVCB records, except for domains in `rebind.allow`.
 
 ## What it does not protect against
 
-- **A dishonest upstream.** localdns does not validate DNSSEC itself. It relies on
-  an upstream that does, over an encrypted and authenticated connection, and
-  `localdns doctor` tests that the upstream rejects forged signatures.
+- **A dishonest upstream, by default.** It could change answers. `localdns dnssec on`
+  prevents that for signed domains, by checking every signature from the DNS root
+  down. For domains that are not signed, which are many, nobody can check. The
+  validator is part of this project and has not been reviewed by others.
+- **What the upstream sees.** It knows which names you look up. Tor hides who asks.
 - **Other programs on this computer.** They can query the resolver and read
   `/stats` and `/metrics`. If you use Redis without a password, they can also
   change cached answers; localdns logs a warning.

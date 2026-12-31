@@ -160,7 +160,11 @@ func (s *Server) upstreamTimeout() time.Duration {
 
 // lookupBudget leaves room to try every upstream at least once.
 func (s *Server) lookupBudget() time.Duration {
-	return s.upstreamTimeout() * time.Duration(max(1, s.cfg.Upstreams.Attempts, len(s.upstreams)))
+	budget := s.upstreamTimeout() * time.Duration(max(1, s.cfg.Upstreams.Attempts, len(s.upstreams)))
+	if s.validator != nil {
+		budget *= 2 // the keys have to be fetched too
+	}
+	return budget
 }
 
 // byHealth lists the upstreams in configured order, recently failed ones last.

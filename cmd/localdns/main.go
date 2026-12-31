@@ -21,6 +21,7 @@ Usage:
   localdns setup [flags]    choose about Tor and ad blocking
   localdns tor on|off       send lookups through Tor, or directly
   localdns block on|off     block ads and trackers, or do not
+  localdns dnssec on|off    check signatures here, or leave it to the provider
   localdns lists            show the block lists
   localdns lists add|remove <https address or file>
   localdns remember <time>  keep answers at least this long, such as 1h
@@ -41,12 +42,12 @@ func main() {
 	args, command := os.Args[1:], "run"
 	if len(args) > 0 {
 		switch args[0] {
-		case "run", "doctor", "setup", "tor", "block", "lists", "status", "start", "stop", "restart", "remember", "activity", "forget":
+		case "run", "doctor", "setup", "tor", "block", "dnssec", "lists", "status", "start", "stop", "restart", "remember", "activity", "forget":
 			command, args = args[0], args[1:]
 		}
 	}
 	choice := ""
-	if command == "tor" || command == "block" {
+	if command == "tor" || command == "block" || command == "dnssec" {
 		if len(args) == 0 || args[0] != "on" && args[0] != "off" {
 			exit(2, "usage: localdns %s on|off [--config file]", command)
 		}
@@ -129,6 +130,10 @@ func main() {
 		case "activity":
 			if err = app.SetSwitch(path, "record_names", choice == "on"); err == nil {
 				fmt.Printf("Saved in %s: counting per website is %s\n", path, choice)
+			}
+		case "dnssec":
+			if err = app.SetSwitch(path, "dnssec", choice == "on"); err == nil {
+				fmt.Printf("Saved in %s: checking signatures is %s\n", path, choice)
 			}
 		case "block":
 			err = app.ChooseBlocking(os.Stdout, path, choice == "on")

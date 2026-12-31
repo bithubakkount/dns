@@ -35,6 +35,8 @@ type Config struct {
 	User string `yaml:"user"`
 	// BlockAds turns the block lists on. Blocking holds the details.
 	BlockAds bool `yaml:"block_ads"`
+	// DNSSEC checks signatures here, instead of trusting the provider to.
+	DNSSEC bool `yaml:"dnssec"`
 	// Remember is the shortest time to keep an answer, whatever the site says.
 	Remember Duration `yaml:"remember"`
 	// RecordNames counts lookups per name, for the activity report.

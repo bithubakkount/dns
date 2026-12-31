@@ -15,6 +15,7 @@ do go out. Made for macOS, and also runs on Linux.
 - DNS over HTTPS (default), DNS over TLS, TCP or UDP, with failover
 - Blocks ads and trackers, if you want it to
 - Keeps answering from memory when your connection or provider fails
+- Checks DNSSEC signatures itself, if you want it to
 - Your own names for machines at home, and separate servers for a VPN
 - Optional: everything through Tor, chosen with one command
 - A small Mac app to switch it on and off, use Tor, and manage block lists
@@ -219,8 +220,13 @@ write to Redis can redirect any site.
 - Private addresses are removed from public names, which stops web pages from
   reaching your router that way. If a work domain or something like Plex needs
   them, add it to `rebind.allow`.
-- DNSSEC signatures are checked by the upstream, not by localdns.
-  `localdns doctor` tests that yours does so.
+- DNSSEC signatures are checked by the upstream, and `localdns doctor` tests that
+  yours does. With `sudo localdns dnssec on`, localdns also checks them itself, so
+  that not even the provider can change answers of signed domains. That costs extra
+  requests for every new domain. Many domains are not signed at all.
+- Answers are cut down to what was asked, plain UDP questions use random letter
+  case against forgery, and encrypted ones are padded and ask the provider not to
+  pass on part of your address.
 
 [SECURITY.md](SECURITY.md) has the details and how to report a problem.
 
@@ -233,6 +239,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - **Tor is now a choice, and off by default.** Without Tor running, every lookup
   failed. Turn it on with `sudo localdns tor on`.
+- New: DNSSEC validation (`localdns dnssec on`).
 - Security: gives up root after starting; blocks DNS rebinding; a Redis on
   another machine needs a password and TLS; the current folder is no longer
   searched for a configuration.

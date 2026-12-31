@@ -336,6 +336,7 @@ type Status struct {
 	BlockLists  []string  `json:"block_lists"`
 	Remember    int64     `json:"remember_seconds"`
 	RecordNames bool      `json:"record_names"`
+	DNSSEC      bool      `json:"dnssec"`
 	Stats       *Stats    `json:"stats,omitempty"`
 	Activity    *Activity `json:"activity,omitempty"`
 }
@@ -343,7 +344,7 @@ type Status struct {
 // GetStatus reads the settings in cfg and asks the running localdns, if any.
 func GetStatus(cfg Config) Status {
 	st := Status{Version: Version, Tor: cfg.Tor, BlockAds: cfg.BlockAds, BlockLists: cfg.BlockLists,
-		Remember: int64(cfg.Remember.Std().Seconds()), RecordNames: cfg.RecordNames}
+		Remember: int64(cfg.Remember.Std().Seconds()), RecordNames: cfg.RecordNames, DNSSEC: cfg.DNSSEC}
 	proxy := cfg.Upstreams.SOCKS5Proxy
 	if proxy == "" {
 		proxy = DefaultTorProxy

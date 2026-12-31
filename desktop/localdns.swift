@@ -74,6 +74,7 @@ struct Status: Decodable {
     var blockLists: [String] = []
     var rememberSeconds = 3600
     var recordNames = false
+    var dnssec = false
     var stats: Stats?
     var activity: Activity?
 
@@ -227,6 +228,10 @@ final class Model: ObservableObject {
         perform(on ? "Turning ad blocking on" : "Turning ad blocking off", [["block", on ? "on" : "off"], ["restart"]])
     }
 
+    func setChecking(_ on: Bool) {
+        perform(on ? "Turning signature checks on" : "Turning signature checks off", [["dnssec", on ? "on" : "off"], ["restart"]])
+    }
+
     func setRemember(_ seconds: Int) {
         perform("Changing how long answers are kept", [["remember", "\(seconds)s"], ["restart"]])
     }
@@ -298,6 +303,8 @@ struct ContentView: View {
         row("Send lookups through Tor", "Hides your address from the DNS provider. Slower.",
             model.status.tor, model.setTor)
         row("Block ads and trackers", blockingDetail, model.status.blockAds, model.setBlocking)
+        row("Check signatures here (DNSSEC)", "Not even the DNS provider can change signed domains. More requests.",
+            model.status.dnssec, model.setChecking)
         lists
         Divider()
         memory
