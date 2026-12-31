@@ -152,9 +152,19 @@ func PrintUsage(w io.Writer, st Status) {
 		{"downloaded", readableBytes(u.ReceivedBytes) + ", with block lists"},
 		{"uploaded", readableBytes(u.SentBytes)},
 		{"answers in memory", fmt.Sprint(u.AnswersInMemory)},
-		{"answer from memory takes", fmt.Sprintf("%.2f ms", u.MemoryAnswerMS)},
-		{"looking a name up takes", fmt.Sprintf("%.0f ms", u.LookupAnswerMS)},
+		{"answer from memory takes", milliseconds(u.MemoryAnswerMS)},
+		{"looking a name up takes", milliseconds(u.LookupAnswerMS)},
 	} {
 		fmt.Fprintf(w, "%-26s %s\n", row[0]+":", row[1])
 	}
+}
+
+func milliseconds(ms float64) string {
+	switch {
+	case ms == 0:
+		return "nothing to measure yet"
+	case ms < 10:
+		return fmt.Sprintf("%.2f ms", ms)
+	}
+	return fmt.Sprintf("%.0f ms", ms)
 }

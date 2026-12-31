@@ -168,11 +168,6 @@ jobs:
           localdns usage
           /Applications/localdns.app/Contents/MacOS/localdns-app --status | grep -E 'memory=[0-9]{7,9}$'
           test "$(localdns status --json | python3 -c 'import json,sys; u=json.load(sys.stdin)["stats"]["usage"]; print(u["memory_bytes"] < 200e6 and u["received_bytes"] > 1000 and u["lookup_answer_ms"] > 0)')" = True
-      - name: Picture
-        run: |
-          app=/Applications/localdns.app/Contents/MacOS/localdns-app
-          "$app" --picture /tmp/p.png Usage && echo "PNG1 $(base64 -i /tmp/p.png | tr -d '\n')"
-          "$app" --picture /tmp/q.png Settings && echo "PNG2 $(base64 -i /tmp/q.png | tr -d '\n')"
       - name: Counting per website, and forgetting
         run: |
           app=/Applications/localdns.app/Contents/MacOS/localdns-app
