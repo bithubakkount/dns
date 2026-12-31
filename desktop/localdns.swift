@@ -1171,6 +1171,9 @@ enum Main {
                         }
                     }
                 }
+                if arguments.contains("--open-menu") {
+                    Task { try? await Task.sleep(for: .seconds(4)); delegate.icon?.button?.performClick(nil) }
+                }
                 withExtendedLifetime(delegate) { app.run() }
             }
         } catch {

@@ -1,0 +1,15 @@
+name: picture
+on: {push: {branches: [menu-picture]}}
+permissions: {contents: read}
+jobs:
+  picture:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with: {go-version: stable}
+      - run: sh scripts/install-macos.sh --no-tor
+      - run: |
+          /Applications/localdns.app/Contents/MacOS/localdns-app --open-menu &
+          sleep 9; screencapture -x /tmp/a.png; kill %1
+          sips -g pixelWidth -g pixelHeight /tmp/a.png; echo "PNG1 $(base64 -i /tmp/a.png | tr -d '\n')"
