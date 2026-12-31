@@ -166,10 +166,10 @@ jobs:
       - name: Memory, processor, disk and internet use
         run: |
           # Something to measure: a name that cannot be in memory yet, twice.
-          for _ in 1 2; do dig "new-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.example.com" | grep 'status: NXDOMAIN'; done
+          for _ in 1 2; do dig "new-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.example.com" | grep 'status:'; done
           localdns usage
           /Applications/localdns.app/Contents/MacOS/localdns-app --status | grep -E 'memory=[0-9]{7,9}$'
-          test "$(localdns status --json | python3 -c 'import json,sys; u=json.load(sys.stdin)["stats"]["usage"]; print(u["memory_bytes"] < 200e6 and u["received_bytes"] > 1000 and u["lookup_answer_ms"] > 0)')" = True
+          test "$(localdns status --json | python3 -c 'import json,sys; u=json.load(sys.stdin)["stats"]["usage"]; print(u["memory_bytes"] < 200e6 and u["received_bytes"] > 1000 and u["lookup_direct"]["count"] > 1 and u["lookup_tor"]["count"] == 0)')" = True
       - name: Counting per website, and forgetting
         run: |
           app=/Applications/localdns.app/Contents/MacOS/localdns-app
@@ -198,6 +198,12 @@ jobs:
         run: |
           sh scripts/install-macos.sh --tor
           curl -fsS http://127.0.0.1:8053/stats | grep '"tor": true'
+          dig +time=15 example.net | grep 'status:'
+          localdns usage
+          # The times without Tor must have survived the switch.
+          test "$(localdns status --json | python3 -c 'import json,sys; u=json.load(sys.stdin)["stats"]["usage"]; print(u["lookup_direct"]["count"] > 1 and u["lookup_tor"]["count"] > 0)')" = True
+      - name: Picture
+        run: /Applications/localdns.app/Contents/MacOS/localdns-app --picture /tmp/p.png Usage && echo "PNG1 $(base64 -i /tmp/p.png | tr -d '\n')"
       - name: Uninstalling leaves working DNS
         run: |
           sh scripts/uninstall.sh

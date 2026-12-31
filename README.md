@@ -73,7 +73,7 @@ sudo localdns lists add https://example.com/list.txt     # or remove
 sudo localdns restart            # apply the changes
 sudo localdns remember 1h        # keep answers at least this long
 sudo localdns forget             # clear all remembered answers
-localdns usage                   # memory, processor, disk and internet use
+localdns usage                   # memory, processor, disk, internet, and lookup time with and without Tor
 localdns activity                # what was answered from memory, blocked, sent out
 localdns status
 ```

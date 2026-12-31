@@ -29,47 +29,48 @@ import (
 var Version = "0.4.0"
 
 type Server struct {
-	cfg                          Config
-	cache                        *Cache
-	logger                       *slog.Logger
-	udp, tcp                     *dns.Server
-	http                         *http.Server
-	group                        singleflight.Group
-	limiter                      *rate.Limiter
-	clientLimiter                *clientLimiter
-	rebinds, blocked, rescued    atomic.Uint64
-	blocker                      *blocker
-	forwards                     []forwardZone
-	cacheFile                    *cacheFile // nil when the cache is not kept
-	listFile                     *cacheFile
-	validator                    *validator // nil unless signatures are checked here
-	bogus                        atomic.Uint64
-	traffic                      traffic
-	memoryTime, lookupTime       average
-	listsLoaded                  time.Time
-	acl                          []*net.IPNet
-	lookups                      chan struct{} // limits how many run at the same time
-	failMu                       sync.Mutex
-	failed                       map[string]time.Time // lookups not to repeat before that time
-	rebindsLogged                atomic.Uint64
-	restored                     atomic.Int64
-	tally                        tally
-	sent                         atomic.Uint64
-	since                        atomic.Int64 // when counting began
-	activity                     *activityLog // nil unless names are recorded
-	asksHome                     bool         // an upstream is in the private network
-	total, hits, misses, refused atomic.Uint64
-	upstreamFails                atomic.Uint64
-	upstreams                    []*upstream
-	dialer                       *net.Dialer
-	tlsRoots                     *x509.CertPool // nil means the system roots
-	started                      time.Time
-	wg                           sync.WaitGroup
-	shutdownOnce                 sync.Once
-	shutdownErr                  error
-	ready                        atomic.Bool
-	dohOnce                      sync.Once
-	dohHTTP                      *http.Client
+	cfg                             Config
+	cache                           *Cache
+	logger                          *slog.Logger
+	udp, tcp                        *dns.Server
+	http                            *http.Server
+	group                           singleflight.Group
+	limiter                         *rate.Limiter
+	clientLimiter                   *clientLimiter
+	rebinds, blocked, rescued       atomic.Uint64
+	blocker                         *blocker
+	forwards                        []forwardZone
+	cacheFile                       *cacheFile // nil when the cache is not kept
+	listFile                        *cacheFile
+	timesFile                       *cacheFile
+	validator                       *validator // nil unless signatures are checked here
+	bogus                           atomic.Uint64
+	traffic                         traffic
+	memoryTime, directTime, torTime average
+	listsLoaded                     time.Time
+	acl                             []*net.IPNet
+	lookups                         chan struct{} // limits how many run at the same time
+	failMu                          sync.Mutex
+	failed                          map[string]time.Time // lookups not to repeat before that time
+	rebindsLogged                   atomic.Uint64
+	restored                        atomic.Int64
+	tally                           tally
+	sent                            atomic.Uint64
+	since                           atomic.Int64 // when counting began
+	activity                        *activityLog // nil unless names are recorded
+	asksHome                        bool         // an upstream is in the private network
+	total, hits, misses, refused    atomic.Uint64
+	upstreamFails                   atomic.Uint64
+	upstreams                       []*upstream
+	dialer                          *net.Dialer
+	tlsRoots                        *x509.CertPool // nil means the system roots
+	started                         time.Time
+	wg                              sync.WaitGroup
+	shutdownOnce                    sync.Once
+	shutdownErr                     error
+	ready                           atomic.Bool
+	dohOnce                         sync.Once
+	dohHTTP                         *http.Client
 }
 
 const (
@@ -318,6 +319,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 				errs = append(errs, err)
 			}
 		}
+		if s.timesFile != nil {
+			s.saveTimes()
+			_ = s.timesFile.close()
+		}
 		if s.listFile != nil {
 			_ = s.listFile.close()
 		}
@@ -425,7 +430,7 @@ func (s *Server) handleDNS(w dns.ResponseWriter, r *dns.Msg) {
 		s.memoryTime.add(time.Since(asked))
 	} else {
 		done(askedUpstream)
-		s.lookupTime.add(time.Since(asked))
+		s.timeLookup(r.Question[0].Name, time.Since(asked))
 	}
 	s.reply(w, r, msg)
 }

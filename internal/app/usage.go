@@ -24,7 +24,15 @@ type Usage struct {
 	SentBytes       int64   `json:"sent_bytes"`
 	AnswersInMemory int     `json:"answers_in_memory"`
 	MemoryAnswerMS  float64 `json:"memory_answer_ms"` // average time to answer
-	LookupAnswerMS  float64 `json:"lookup_answer_ms"`
+	// These two are kept across restarts, because turning Tor on or off is one.
+	LookupDirect LookupTime `json:"lookup_direct"`
+	LookupTor    LookupTime `json:"lookup_tor"`
+}
+
+// LookupTime is how long answers took that had to be looked up.
+type LookupTime struct {
+	MS    float64 `json:"ms"` // average
+	Count int64   `json:"count"`
 }
 
 // average keeps the mean of many durations.
@@ -41,6 +49,57 @@ func (a *average) ms() float64 {
 		return 0
 	}
 	return float64(a.total.Load()) / float64(n) / float64(time.Millisecond)
+}
+
+func (a *average) reset() {
+	a.total.Store(0)
+	a.count.Store(0)
+}
+
+func (a *average) lookupTime() LookupTime { return LookupTime{a.ms(), a.count.Load()} }
+
+// savedTimes is what the file next to the cache holds. It names no sites.
+type savedTimes struct{ DirectTotal, DirectCount, TorTotal, TorCount int64 }
+
+func (s *Server) restoreTimes(path string) {
+	f, err := openCacheFile(path + "-times")
+	if err != nil {
+		s.logger.Debug("lookup times are not kept across restarts", "error", err)
+		return
+	}
+	s.timesFile = f
+	var t savedTimes
+	if err := f.load(&t); err != nil {
+		s.logger.Warn("starting without the earlier lookup times", "error", err)
+		return
+	}
+	s.directTime.total.Store(t.DirectTotal)
+	s.directTime.count.Store(t.DirectCount)
+	s.torTime.total.Store(t.TorTotal)
+	s.torTime.count.Store(t.TorCount)
+}
+
+func (s *Server) saveTimes() {
+	if s.timesFile == nil {
+		return
+	}
+	if err := s.timesFile.save(savedTimes{
+		s.directTime.total.Load(), s.directTime.count.Load(), s.torTime.total.Load(), s.torTime.count.Load(),
+	}); err != nil {
+		s.logger.Warn("could not save the lookup times", "error", err)
+	}
+}
+
+// timeLookup counts how long a lookup took, apart for Tor. Names with servers
+// of their own are left out: those are close by and never go through Tor.
+func (s *Server) timeLookup(name string, took time.Duration) {
+	switch {
+	case s.forwardFor(normalizeName(name)) != nil:
+	case s.cfg.Tor:
+		s.torTime.add(took)
+	default:
+		s.directTime.add(took)
+	}
 }
 
 // traffic counts bytes as they go over the network, so with the overhead of
@@ -77,7 +136,7 @@ func (t *traffic) counted(dial func(context.Context, string, string) (net.Conn, 
 func (s *Server) usage() Usage {
 	u := Usage{
 		PID: syscall.Getpid(), ReceivedBytes: s.traffic.received.Load(), SentBytes: s.traffic.sent.Load(),
-		AnswersInMemory: s.cache.size(), MemoryAnswerMS: s.memoryTime.ms(), LookupAnswerMS: s.lookupTime.ms(),
+		AnswersInMemory: s.cache.size(), MemoryAnswerMS: s.memoryTime.ms(), LookupDirect: s.directTime.lookupTime(), LookupTor: s.torTime.lookupTime(),
 	}
 	var r syscall.Rusage
 	if syscall.Getrusage(syscall.RUSAGE_SELF, &r) == nil {
@@ -86,7 +145,7 @@ func (s *Server) usage() Usage {
 			u.CPUPercent = 100 * u.CPUSeconds / up
 		}
 	}
-	for _, f := range []*cacheFile{s.cacheFile, s.listFile} {
+	for _, f := range []*cacheFile{s.cacheFile, s.listFile, s.timesFile} {
 		if f != nil {
 			u.DiskBytes += f.size()
 		}
@@ -153,10 +212,18 @@ func PrintUsage(w io.Writer, st Status) {
 		{"uploaded", readableBytes(u.SentBytes)},
 		{"answers in memory", fmt.Sprint(u.AnswersInMemory)},
 		{"answer from memory takes", milliseconds(u.MemoryAnswerMS)},
-		{"looking a name up takes", milliseconds(u.LookupAnswerMS)},
+		{"lookup without Tor takes", u.LookupDirect.String()},
+		{"lookup through Tor takes", u.LookupTor.String()},
 	} {
 		fmt.Fprintf(w, "%-26s %s\n", row[0]+":", row[1])
 	}
+}
+
+func (t LookupTime) String() string {
+	if t.Count == 0 {
+		return milliseconds(0)
+	}
+	return fmt.Sprintf("%s, average of %d", milliseconds(t.MS), t.Count)
 }
 
 func milliseconds(ms float64) string {

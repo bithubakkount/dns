@@ -27,6 +27,11 @@ struct Answers: Decodable {
     var refused = 0
 }
 
+struct LookupTime: Decodable {
+    var ms: Double
+    var count: Int
+}
+
 struct Usage: Decodable {
     var memoryBytes: Int64
     var cpuPercent: Double
@@ -35,7 +40,8 @@ struct Usage: Decodable {
     var sentBytes: Int64
     var answersInMemory: Int
     var memoryAnswerMs: Double
-    var lookupAnswerMs: Double
+    var lookupDirect: LookupTime
+    var lookupTor: LookupTime
 }
 
 struct Stats: Decodable {
@@ -460,10 +466,12 @@ struct UsageView: View {
                 Divider()
                 Text("What you get").font(.subheadline.bold())
                 line("Answer from memory", milliseconds(stats.usage.memoryAnswerMs), "Average time")
-                line("Answer that had to be looked up", milliseconds(stats.usage.lookupAnswerMs), "Average time")
+                line("Looked up without Tor", milliseconds(stats.usage.lookupDirect.ms), lookups(stats.usage.lookupDirect))
+                line("Looked up through Tor", milliseconds(stats.usage.lookupTor.ms), lookups(stats.usage.lookupTor))
                 line("Answers in memory", stats.usage.answersInMemory.formatted(), "Ready to use")
-                Text("Counted since localdns last started, \(running(stats.uptimeSeconds)) ago.")
+                Text("Counted since localdns last started, \(running(stats.uptimeSeconds)) ago. The two lookup times are kept when you switch Tor on or off.")
                     .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         } else {
             Text("localdns is off, so it uses nothing.").foregroundStyle(.secondary)
@@ -479,6 +487,10 @@ struct UsageView: View {
             Spacer()
             Text(value).font(.title3).monospacedDigit()
         }
+    }
+
+    private func lookups(_ time: LookupTime) -> String {
+        time.count == 0 ? "Nothing measured yet" : "Average of \(time.count.formatted())"
     }
 
     private func bytes(_ count: Int64) -> String { count.formatted(.byteCount(style: .file)) }
@@ -689,7 +701,7 @@ enum Main {
                     stats: Stats(
                         uptimeSeconds: 40_000,
                         usage: Usage(memoryBytes: 41_000_000, cpuPercent: 0.07, diskBytes: 3_400_000, receivedBytes: 9_100_000, sentBytes: 1_300_000,
-                                     answersInMemory: 2210, memoryAnswerMs: 0.09, lookupAnswerMs: 48),
+                                     answersInMemory: 2210, memoryAnswerMs: 0.09, lookupDirect: LookupTime(ms: 21, count: 640), lookupTor: LookupTime(ms: 310, count: 564)),
                         since: 1_798_600_000, queries: 9812, sent: 1204,
                         answers: Answers(fromMemory: 7340, asked: 1015, blocked: 1302, local: 143, failed: 12),
                         blockLists: [
