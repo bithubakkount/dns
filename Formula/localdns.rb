@@ -1,7 +1,7 @@
 class Localdns < Formula
   desc "Local caching DNS resolver"
   homepage "https://github.com/bithubakkount/dns"
-  license "MIT"
+  license :cannot_represent # all rights reserved, see LICENSE
   # Install with --HEAD until there is a tagged release. Then add:
   #   url "https://github.com/bithubakkount/dns/archive/refs/tags/vX.Y.Z.tar.gz"
   #   sha256 "..."

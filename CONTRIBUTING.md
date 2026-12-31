@@ -1,6 +1,7 @@
 # Contributing
 
-Bug reports, fixes and ideas are welcome. For a larger change, open an issue
+Bug reports and ideas are welcome. The code is not open source, so ask before you
+change or run it: see [LICENSE](LICENSE). For a larger change, open an issue
 first so we can agree on the approach.
 
 1. Fork the repository and create a branch.
@@ -16,6 +17,8 @@ root. To include the Redis test, start Redis and run:
 To try your build without root: `make try`, then
 `dig @127.0.0.1 -p 5300 example.com`.
 
-Contributions are licensed under the [MIT License](LICENSE). Please follow the
+By opening a pull request you confirm that the work is yours, and you allow the
+owner of localdns to use, change, relicense and sell it without limit or payment.
+Please follow the
 [Code of Conduct](CODE_OF_CONDUCT.md), and report vulnerabilities as described
 in [SECURITY.md](SECURITY.md).
