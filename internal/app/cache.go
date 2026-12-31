@@ -21,6 +21,10 @@ type cacheEntry struct {
 	StoredAt  time.Time `json:"stored_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 	StaleAt   time.Time `json:"stale_at"`
+
+	// restored marks an entry from before a restart. Expired does not mean
+	// wrong, so it is used at once, however old, and refreshed meanwhile.
+	restored bool
 }
 
 type memItem struct {
@@ -36,6 +40,10 @@ const redisCooldown = 10 * time.Second
 // come back for the refreshed record.
 const staleAnswerTTL = 5
 
+// maxNegativeMinTTL limits how long "does not exist" is kept beyond its own TTL,
+// so that a new name does not stay unreachable.
+const maxNegativeMinTTL = 5 * time.Minute
+
 type Cache struct {
 	mu                       sync.Mutex
 	mem                      map[string]*list.Element
@@ -47,6 +55,7 @@ type Cache struct {
 	redis          *redis.Client // nil when no Redis is configured
 	redisTimeout   time.Duration
 	redisDownUntil atomic.Int64
+	changes        atomic.Uint64
 	writes         sync.WaitGroup
 }
 
@@ -143,6 +152,10 @@ func (e cacheEntry) decode(now time.Time, grace time.Duration) (msg *dns.Msg, st
 		eachTTL(m, func(h *dns.RR_Header) { h.Ttl = staleAnswerTTL })
 	} else {
 		rewriteTTL(m, now.Sub(e.StoredAt))
+		// An answer kept longer than its own TTL would say "0 seconds", and
+		// programs would ask again for every single use.
+		least := uint32(min(e.ExpiresAt.Sub(now), time.Minute) / time.Second)
+		eachTTL(m, func(h *dns.RR_Header) { h.Ttl = max(h.Ttl, least) })
 	}
 	return m, stale
 }
@@ -171,6 +184,9 @@ func (c *Cache) get(ctx context.Context, k string, grace time.Duration) (msg *dn
 	}
 	c.mu.Unlock()
 	if ok {
+		if e.restored {
+			grace = c.keepTTL
+		}
 		if m, stale := e.decode(now, grace); m != nil {
 			return m, stale, "memory"
 		}
@@ -190,7 +206,9 @@ func (c *Cache) get(ctx context.Context, k string, grace time.Duration) (msg *dn
 	if json.Unmarshal(b, &e) != nil {
 		return nil, false, ""
 	}
-	m, stale := e.decode(now, grace)
+	// Not in memory but in Redis: this is the first use since a restart.
+	e.restored = true
+	m, stale := e.decode(now, c.keepTTL)
 	if m == nil {
 		return nil, false, ""
 	}
@@ -203,7 +221,11 @@ func (c *Cache) Set(k string, msg *dns.Msg) {
 	if !ok {
 		return
 	}
-	ttl = min(max(ttl, c.minTTL), c.maxTTL)
+	least := c.minTTL
+	if msg.Rcode != dns.RcodeSuccess || len(msg.Answer) == 0 {
+		least = min(least, maxNegativeMinTTL)
+	}
+	ttl = min(max(ttl, least), c.maxTTL)
 
 	raw, err := msg.Pack()
 	if err != nil {
@@ -230,9 +252,32 @@ func (c *Cache) Set(k string, msg *dns.Msg) {
 	}()
 }
 
+// Flush removes every answer from memory and Redis.
+func (c *Cache) Flush() error {
+	c.mu.Lock()
+	clear(c.mem)
+	c.lru.Init()
+	c.mu.Unlock()
+	c.changes.Add(1)
+	if c.redis == nil {
+		return nil
+	}
+	c.writes.Wait() // or an answer on its way would arrive after the flush
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	it := c.redis.Scan(ctx, 0, "localdns:*", 500).Iterator()
+	for it.Next(ctx) {
+		if err := c.redis.Del(ctx, it.Val()).Err(); err != nil {
+			return err
+		}
+	}
+	return it.Err()
+}
+
 func (c *Cache) putMemory(k string, e cacheEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.changes.Add(1)
 	if el, ok := c.mem[k]; ok {
 		el.Value = memItem{key: k, val: e}
 		c.lru.MoveToFront(el)

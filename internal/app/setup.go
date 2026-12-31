@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,57 @@ const DefaultTorProxy = "127.0.0.1:9050"
 // config file at path, creating the file if needed. Everything else in it,
 // comments included, stays as it is.
 func SetSwitch(path, key string, on bool) error {
+	return setLine(path, key, fmt.Sprint(on))
+}
+
+// SetRemember saves the shortest time to keep answers, such as "1h".
+func SetRemember(path, value string) error {
+	d, err := time.ParseDuration(value)
+	if err != nil || d < time.Second {
+		return fmt.Errorf("%q is not a time such as 1h or 30m (at least 1s)", value)
+	}
+	return setLine(path, "remember", value)
+}
+
+// AddBlockList and RemoveBlockList change which lists are used.
+func AddBlockList(path, source string) error {
+	return changeBlockLists(path, func(lists []string) ([]string, error) {
+		if slices.Contains(lists, source) {
+			return nil, errors.New("this list is already in use")
+		}
+		return append(lists, source), nil
+	})
+}
+
+func RemoveBlockList(path, source string) error {
+	return changeBlockLists(path, func(lists []string) ([]string, error) {
+		i := slices.Index(lists, source)
+		if i < 0 {
+			return nil, fmt.Errorf("%q is not in use; see: localdns lists", source)
+		}
+		return slices.Delete(lists, i, i+1), nil
+	})
+}
+
+func changeBlockLists(path string, change func([]string) ([]string, error)) error {
+	cfg := Config{BlockLists: []string{DefaultBlockList}}
+	if _, err := os.Stat(path); err == nil {
+		if cfg, err = LoadConfig(path); err != nil {
+			return err
+		}
+	}
+	lists, err := change(slices.Clone(cfg.BlockLists))
+	if err != nil {
+		return err
+	}
+	value, err := json.Marshal(lists) // a JSON list is also a YAML list
+	if err != nil {
+		return err
+	}
+	return setLine(path, "block_lists", string(value))
+}
+
+func setLine(path, key, value string) error {
 	keyLine := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:.*$`)
 	mode := os.FileMode(0o644)
 	old, err := os.ReadFile(path)
@@ -33,10 +85,10 @@ func SetSwitch(path, key string, on bool) error {
 	if len(strings.TrimSpace(string(old))) == 0 {
 		old = []byte("upstreams:\n  transport: doh\n")
 	}
-	line := fmt.Sprintf("%s: %t", key, on)
+	line := key + ": " + value
 	var text string
 	if keyLine.Match(old) {
-		text = keyLine.ReplaceAllString(string(old), line)
+		text = keyLine.ReplaceAllLiteralString(string(old), line)
 	} else {
 		text = line + "\n" + string(old)
 	}

@@ -309,18 +309,21 @@ func TestPortInUseIsExplained(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "already uses this port") {
 		t.Fatalf("got %v", err)
 	}
-	// If only the HTTP port is taken, the DNS port must be released again.
-	cfg = testConfig(t, "", "192.0.2.1")
-	dnsPort := cfg.Listen.Port
-	cfg.HTTP.Port = first.cfg.HTTP.Port
-	if newTestServer(t, cfg).Start(context.Background()) == nil {
-		t.Fatal("started without its HTTP port")
-	}
-	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(dnsPort)))
+}
+
+// Statistics are optional. A program that sits on their port must not be able to
+// take DNS away.
+func TestWorksWithoutItsHTTPPort(t *testing.T) {
+	up := newUpstream(t, answerA("10.0.0.1"))
+	cfg := testConfig(t, "", up.addr)
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.HTTP.Port)))
 	if err != nil {
-		t.Fatalf("DNS port was not released: %v", err)
+		t.Fatal(err)
 	}
-	_ = l.Close()
+	defer l.Close()
+	s := newTestServer(t, cfg)
+	run(t, s)
+	wantA(t, query(t, s, "a.test.", dns.TypeA), "10.0.0.1")
 }
 
 func TestShutdownFinishesRunningLookups(t *testing.T) {

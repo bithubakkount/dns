@@ -1,18 +1,26 @@
 **Donate Bitcoin:** `bc1qe4cqw40y9uyaa666kk2ntga4a4hj32628ttgj5`
 
+*THIS IS A PERSONAL PROJECT THAT IS PUBLICLY VISIBLE. IT HAS NO INDUSTRY OR PEER
+REVIEW AND HAS RECEIVED NO OUTSIDE CONTRIBUTIONS. IT IS INTENDED FOR MY PERSONAL
+USE ON A LOCAL MACHINE THAT I OWN. THE CODE AND THIS README ARE WRITTEN BY AI, AND
+THE README READS LIKE AI WRITING FOR AI. I JUST SAY "AI, BUILD ME SOMETHING". USE AT
+YOUR OWN RISK.*
+
 # localdns
 
 A small DNS resolver that runs on your own computer. It remembers answers, so
 repeated lookups take well under a millisecond, and it encrypts the lookups that
 do go out. Made for macOS, and also runs on Linux.
 
-- Memory cache, with optional Redis to keep it across restarts
+- A cache that survives restarts
 - Serves a just-expired answer immediately while refreshing it
 - DNS over HTTPS (default), DNS over TLS, TCP or UDP, with failover
 - Blocks ads and trackers, if you want it to
 - Keeps answering from memory when your connection or provider fails
+- Checks DNSSEC signatures itself, if you want it to
 - Your own names for machines at home, and separate servers for a VPN
 - Optional: everything through Tor, chosen with one command
+- A small Mac app to switch it on and off, use Tor, and manage block lists
 - `localdns doctor` tells you whether it really works
 
 ## Try it
@@ -45,8 +53,28 @@ points your current connection at it, and runs `localdns doctor`. It changes
 your DNS settings only once localdns is answering.
 
 - Update: `git pull && sh scripts/install-macos.sh`
-- Another connection: `sh scripts/setup-dns.sh "Ethernet"`
 - Remove: `sh scripts/uninstall.sh` puts your previous DNS servers back
+
+### The app
+
+The installer puts **localdns** in your Applications folder. It switches localdns
+on and off, turns Tor and ad blocking on and off, manages block lists, sets how
+long answers are kept, and shows how lookups were answered. Every change asks for your password, because it affects the whole Mac.
+
+The same from Terminal:
+
+```bash
+sudo localdns stop               # back to your previous DNS servers
+sudo localdns start              # or, for one connection: start "Ethernet"
+sudo localdns tor on             # or off
+sudo localdns block on           # or off
+sudo localdns lists add https://example.com/list.txt     # or remove
+sudo localdns restart            # apply the changes
+sudo localdns remember 1h        # keep answers at least this long
+sudo localdns forget             # clear all remembered answers
+localdns activity                # what was answered from memory, blocked, sent out
+localdns status
+```
 
 There is also a Homebrew formula in this repository. The installer is safer,
 because Homebrew's folders can be changed by any program you run.
@@ -54,6 +82,30 @@ because Homebrew's folders can be changed by any program you run.
 **Browsers can skip it.** If "secure DNS" is on in Chrome or "DNS over HTTPS" in
 Firefox, the browser may ask its own server instead. Turn that off to use
 localdns. A VPN may also bring its own DNS.
+
+## How a lookup works
+
+```mermaid
+flowchart TD
+    A["A program asks for the address of a name"] --> B{"One of your own names,<br/>or only valid at home?"}
+    B -- yes --> Z["Answer"]
+    B -- no --> C{"On a block list?"}
+    C -- yes --> X["Answer that leads nowhere"]
+    C -- no --> D{"In memory and<br/>not expired?"}
+    D -- "yes: nothing is sent" --> Z
+    D -- no --> E{"Tor on?"}
+    E -- yes --> T["Tor"] --> P["DNS provider<br/>(DNS over HTTPS)"]
+    E -- "no: direct, encrypted" --> P
+    P --> F["Check the answer: signatures (DNSSEC, if on),<br/>unrelated records, private addresses"]
+    F -- wrong --> S["Error"]
+    F -- fine --> M["Remember it for at least an hour"] --> Z
+    M -. "every 5 minutes, and when stopping" .-> K[("File, for the<br/>next start")]
+    K -. "at the start" .-> D
+```
+
+Not in the picture: an answer that has just expired, or that is left from before a
+restart, is used at once and refreshed in the background. If no provider can be
+reached, answers up to a day past their time are used.
 
 ## Is it working?
 
@@ -84,7 +136,7 @@ change, check it and restart:
 
 ```bash
 localdns --check-config
-sudo launchctl kickstart -k system/io.github.bithubakkount.localdns
+sudo localdns restart
 ```
 
 ### Your own names
@@ -110,8 +162,8 @@ sudo localdns block on      # or off; then restart as above
 This uses the [StevenBlack list](https://github.com/StevenBlack/hosts), refreshed
 daily. Subdomains are covered, and so are trackers hiding behind an alias. It
 cannot block ads that come from the same address as the content, as on YouTube.
-If a site breaks, add its domain to `blocking.allow`. `blocking.lists` takes other
-lists, and `blocking.block` single domains.
+If a site breaks, add its domain to `blocking.allow`. Add other lists with
+`sudo localdns lists add`, and single domains under `blocking.block`.
 
 ### A VPN or router with its own names
 
@@ -152,9 +204,31 @@ sudo localdns setup        # asks; or: sudo localdns tor on
 Then restart as above. Go back with `sudo localdns tor off`. To try it for one
 run only, use `--tor`. If Tor is down, lookups fail; they never go out directly.
 
+### The cache after a restart
+
+localdns answers from memory. Every five minutes, and when it stops, it saves a
+copy to `/var/db/localdns/cache` (on Linux `/var/cache/localdns/cache`) and reads
+that at the next start. A saved answer is used at once for up to a day
+(`cache.stale_if_error`), even if it has expired, and refreshed in the background.
+In the rare case that a site has moved in between, reload the page.
+
+Answers are kept for at least an hour, even if a site asks for less, so that
+fewer requests go out. If a site moves in that time it may not load; then run
+`sudo localdns forget`. `sudo localdns remember 1s` follows each site's own limit.
+
+The file shows which sites were visited, so only root can read it. Turn it off
+with `cache.file: none`.
+
+### Counting per website
+
+`sudo localdns activity on` counts lookups per website and kind. DNS only carries
+names: it does not say which page asked, or what is downloaded, so the kind is a
+guess from words in the name such as `img` or `fonts`. The list is never saved, but
+other programs on this computer can read it while it is on.
+
 ### Redis
 
-Only useful to keep the cache across restarts.
+One computer does not need Redis. It is useful to share a cache between several.
 
 ```yaml
 redis:
@@ -172,8 +246,13 @@ write to Redis can redirect any site.
 - Private addresses are removed from public names, which stops web pages from
   reaching your router that way. If a work domain or something like Plex needs
   them, add it to `rebind.allow`.
-- DNSSEC signatures are checked by the upstream, not by localdns.
-  `localdns doctor` tests that yours does so.
+- DNSSEC signatures are checked by the upstream, and `localdns doctor` tests that
+  yours does. With `sudo localdns dnssec on`, localdns also checks them itself, so
+  that not even the provider can change answers of signed domains. That costs extra
+  requests for every new domain. Many domains are not signed at all.
+- Answers are cut down to what was asked, plain UDP questions use random letter
+  case against forgery, and encrypted ones are padded and ask the provider not to
+  pass on part of your address.
 
 [SECURITY.md](SECURITY.md) has the details and how to report a problem.
 
@@ -186,14 +265,18 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - **Tor is now a choice, and off by default.** Without Tor running, every lookup
   failed. Turn it on with `sudo localdns tor on`.
+- New: DNSSEC validation (`localdns dnssec on`).
 - Security: gives up root after starting; blocks DNS rebinding; a Redis on
   another machine needs a password and TLS; the current folder is no longer
   searched for a configuration.
-- New: a macOS installer.
+- New: a macOS installer and desktop app, and commands to start and stop.
+- Answers are kept for at least an hour (`remember`), and `localdns forget` clears
+  them. `localdns activity` shows where answers came from.
 - New: ad and tracker blocking; `forward` for a VPN or router; old answers are
   used for up to 24 hours when no server can be reached; private names stay
   private; Firefox is told to use localdns unless you chose otherwise in it.
-- Redis is optional and off by default, and an outage no longer breaks lookups.
+- The cache survives restarts without Redis. Redis is optional, and an outage no
+  longer breaks lookups.
 - New: `localdns doctor`, `/stats`, `--port`, certificate names per DoT server.
 - The default HTTP port is 8053 instead of 8080.
 - Unknown or invalid settings are now errors.

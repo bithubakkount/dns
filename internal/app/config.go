@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,7 +35,16 @@ type Config struct {
 	User string `yaml:"user"`
 	// BlockAds turns the block lists on. Blocking holds the details.
 	BlockAds bool `yaml:"block_ads"`
-	Blocking struct {
+	// DNSSEC checks signatures here, instead of trusting the provider to.
+	DNSSEC bool `yaml:"dnssec"`
+	// Remember is the shortest time to keep an answer, whatever the site says.
+	Remember Duration `yaml:"remember"`
+	// RecordNames counts lookups per name, for the activity report.
+	RecordNames bool `yaml:"record_names"`
+	// BlockLists are the lists to use. On one line, so that commands and the
+	// desktop app can change them without touching the rest of the file.
+	BlockLists []string `yaml:"block_lists"`
+	Blocking   struct {
 		Lists   []string `yaml:"lists"`
 		Block   []string `yaml:"block"`
 		Allow   []string `yaml:"allow"`
@@ -54,17 +65,22 @@ type Config struct {
 		Port    int    `yaml:"port"`
 	} `yaml:"http"`
 	Redis struct {
-		Address  string   `yaml:"address"`
-		Password string   `yaml:"password"`
-		TLS      bool     `yaml:"tls"`
-		DB       int      `yaml:"db"`
-		Timeout  Duration `yaml:"timeout"`
+		Address  string `yaml:"address"`
+		Password string `yaml:"password"`
+		// PasswordFile keeps the password out of this file, which everyone on
+		// the computer can read. It is read before giving up root.
+		PasswordFile string   `yaml:"password_file"`
+		TLS          bool     `yaml:"tls"`
+		DB           int      `yaml:"db"`
+		Timeout      Duration `yaml:"timeout"`
 	} `yaml:"redis"`
 	Cache struct {
-		MaxEntries int      `yaml:"max_entries"`
-		MaxTTL     Duration `yaml:"max_ttl"`
-		MinTTL     Duration `yaml:"min_ttl"`
-		StaleTTL   Duration `yaml:"stale_ttl"`
+		MaxEntries int `yaml:"max_entries"`
+		// File keeps the cache across restarts. "none" turns that off.
+		File     string   `yaml:"file"`
+		MaxTTL   Duration `yaml:"max_ttl"`
+		MinTTL   Duration `yaml:"min_ttl"`
+		StaleTTL Duration `yaml:"stale_ttl"`
 		// StaleIfError is how long after its expiry an answer may still be
 		// used when no upstream can be reached.
 		StaleIfError Duration `yaml:"stale_if_error"`
@@ -166,13 +182,21 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.HTTP.Port, 8053)
 	setDefault(&c.Redis.Timeout, Duration(100*time.Millisecond))
 	setDefault(&c.Cache.MaxEntries, 20000)
+	setDefault(&c.Cache.File, defaultCacheFile())
 	setDefault(&c.Cache.MaxTTL, Duration(24*time.Hour))
-	setDefault(&c.Cache.MinTTL, Duration(time.Second))
+	if c.Remember != 0 {
+		c.Cache.MinTTL = c.Remember
+	}
+	setDefault(&c.Cache.MinTTL, min(Duration(time.Hour), c.Cache.MaxTTL))
+	c.Remember = c.Cache.MinTTL
 	setDefault(&c.Cache.StaleTTL, Duration(30*time.Second))
 	setDefault(&c.Cache.StaleIfError, Duration(24*time.Hour))
 	setDefault(&c.Blocking.Refresh, Duration(24*time.Hour))
-	if c.Blocking.Lists == nil {
-		c.Blocking.Lists = []string{DefaultBlockList}
+	if c.BlockLists == nil {
+		c.BlockLists = c.Blocking.Lists // where they used to be
+	}
+	if c.BlockLists == nil {
+		c.BlockLists = []string{DefaultBlockList}
 	}
 
 	u := &c.Upstreams
@@ -247,8 +271,11 @@ func (c *Config) validate() error {
 			return fmt.Errorf("%s must not be negative", name)
 		}
 	}
+	if c.Cache.File != "none" && !filepath.IsAbs(c.Cache.File) {
+		return fmt.Errorf("cache.file: %q must be a full path, or none", c.Cache.File)
+	}
 	if c.Cache.MinTTL > c.Cache.MaxTTL {
-		return errors.New("cache.min_ttl must not be larger than cache.max_ttl")
+		return errors.New("remember (or cache.min_ttl) must not be larger than cache.max_ttl")
 	}
 
 	if c.Redis.Address != "" {
@@ -258,13 +285,13 @@ func (c *Config) validate() error {
 		}
 		// Whoever can write to Redis can redirect any site.
 		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) &&
-			(!c.Redis.TLS || c.Redis.Password == "") {
+			(!c.Redis.TLS || c.Redis.Password == "" && c.Redis.PasswordFile == "") {
 			return errors.New("redis: a server on another machine needs both tls: true and a password")
 		}
 	}
-	for _, l := range c.Blocking.Lists {
+	for _, l := range c.BlockLists {
 		if !strings.HasPrefix(l, "https://") && !strings.HasPrefix(l, "/") {
-			return fmt.Errorf("blocking.lists: %q must be an https:// address or a full file path", l)
+			return fmt.Errorf("block_lists: %q must be an https:// address or a full file path", l)
 		}
 	}
 	for key, names := range map[string][]string{"block": c.Blocking.Block, "allow": c.Blocking.Allow} {
@@ -290,6 +317,9 @@ func (c *Config) validate() error {
 				return fmt.Errorf("forward: %s: %q would bypass the proxy; with Tor only private addresses are allowed", z.domain, u.label)
 			}
 		}
+	}
+	if f := c.Redis.PasswordFile; f != "" && !filepath.IsAbs(f) {
+		return fmt.Errorf("redis.password_file: %q must be a full path", f)
 	}
 	for i, d := range c.Rebind.Allow {
 		name := normalizeName(strings.TrimPrefix(d, "*."))
@@ -401,20 +431,8 @@ func (c *Config) normalizeRecords() error {
 	return nil
 }
 
-func allowedIP(ip net.IP, cidrs []string) bool {
-	if ip == nil {
-		return false
-	}
-	if len(cidrs) == 0 {
-		return true
-	}
-	for _, s := range cidrs {
-		_, n, err := net.ParseCIDR(s)
-		if err == nil && n.Contains(ip) {
-			return true
-		}
-	}
-	return false
+func allowedIP(ip net.IP, nets []*net.IPNet) bool {
+	return ip != nil && slices.ContainsFunc(nets, func(n *net.IPNet) bool { return n.Contains(ip) })
 }
 
 func normalizeName(s string) string {

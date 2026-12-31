@@ -14,6 +14,14 @@ import (
 	"github.com/miekg/dns"
 )
 
+// DonationNote is shown to people who run localdns in a terminal.
+const DonationNote = `
+localdns is a free personal project. If it is useful to you, please consider
+donating Bitcoin: bc1qe4cqw40y9uyaa666kk2ntga4a4hj32628ttgj5
+Use at your own risk.
+
+`
+
 // Doctor tests each link between a program on this machine and the upstreams,
 // writes what it finds to w, and reports whether everything works.
 func Doctor(w io.Writer, cfg Config, configPath string) bool {
@@ -39,6 +47,7 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 	}
 	defer s.cache.Close()
 	reachable := 0
+	var failures []func()
 	for _, u := range s.upstreams {
 		start := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*s.upstreamTimeout())
@@ -52,7 +61,13 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 			if cfg.Upstreams.SOCKS5Proxy != "" {
 				fix = "check that Tor (or your proxy) is running at " + cfg.Upstreams.SOCKS5Proxy
 			}
-			fail(fix, "%s (%s): %v", u.label, u.transport, err)
+			failures = append(failures, func() {
+				if reachable > 0 {
+					note("%s (%s) did not answer this time, so the others are used: %v", u.label, u.transport, err)
+					return
+				}
+				fail(fix, "%s (%s): %v", u.label, u.transport, err)
+			})
 			continue
 		}
 		reachable++
@@ -64,6 +79,28 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 		}
 	}
 
+	if cfg.DNSSEC && reachable > 0 {
+		// Ask for the forged answer itself, so that only the check here can catch it.
+		ctx, cancel := context.WithTimeout(context.Background(), s.lookupBudget())
+		v := newValidator(s.askSigned(true))
+		msg, err := v.ask(ctx, badSignature, dns.TypeA)
+		if err == nil {
+			_, err = v.check(ctx, dns.Question{Name: badSignature, Qtype: dns.TypeA, Qclass: dns.ClassINET}, msg)
+		}
+		cancel()
+		switch {
+		case isBogus(err):
+			ok("localdns itself rejects forged DNSSEC signatures")
+		case err == nil:
+			fail("report this as a bug", "localdns accepted a forged DNSSEC signature")
+		default:
+			note("the DNSSEC check could not be tested: %v", err)
+		}
+	}
+	// One slow server is what the others are for. Only none at all is a failure.
+	for _, report := range failures {
+		report()
+	}
 	if cfg.Tor {
 		note("the config says to use Tor, at %s", cfg.Upstreams.SOCKS5Proxy)
 	}
@@ -109,6 +146,9 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 			fail("see the log", "asking again took %s and did not use the cache", ms(warm))
 		default:
 			ok("asking again took %s, from the cache", ms(warm))
+			if after.Restored > 0 {
+				ok("%d answers were remembered from before the last restart", after.Restored)
+			}
 			if after.RunningAsRoot {
 				note("it is running as root; remove \"user: root\" from the config")
 			}
@@ -137,7 +177,7 @@ func Doctor(w io.Writer, cfg Config, configPath string) bool {
 	defer cancel()
 	ips, err := net.DefaultResolver.LookupHost(ctx, CheckName)
 	if err != nil || !slices.Contains(ips, "127.0.0.1") {
-		fail("on macOS run: sh scripts/setup-dns.sh (elsewhere, set the DNS server to "+cfg.Listen.Address+")", "programs here still use another DNS server")
+		fail("on macOS run: sudo localdns start (elsewhere, set the DNS server to "+cfg.Listen.Address+")", "programs here still use another DNS server")
 		return healthy
 	}
 	ok("programs here get their answers from localdns")
@@ -175,14 +215,19 @@ func ask(addr, name string, qtype uint16) (*dns.Msg, time.Duration, error) {
 
 func fetchStats(cfg Config) (Stats, error) {
 	var st Stats
+	err := fetchJSON(cfg, "/stats", &st)
+	return st, err
+}
+
+func fetchJSON(cfg Config, path string, v any) error {
 	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
-	resp, err := client.Get("http://" + net.JoinHostPort(cfg.HTTP.Address, fmt.Sprint(cfg.HTTP.Port)) + "/stats")
+	resp, err := client.Get("http://" + net.JoinHostPort(cfg.HTTP.Address, fmt.Sprint(cfg.HTTP.Port)) + path)
 	if err != nil {
-		return st, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return st, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return st, json.NewDecoder(resp.Body).Decode(&st)
+	return json.NewDecoder(resp.Body).Decode(v)
 }

@@ -70,6 +70,8 @@ func TestCacheCountsTTLDown(t *testing.T) {
 
 // age makes an entry look as if it was stored d earlier.
 func age(c *Cache, k string, d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	el := c.mem[k]
 	it := el.Value.(memItem)
 	it.val.StoredAt = it.val.StoredAt.Add(-d)
@@ -177,5 +179,27 @@ func TestRedisKeepsAnswersAcrossRestarts(t *testing.T) {
 	wantA(t, m, "10.0.0.1")
 	if _, _, source := second.cache.Get(context.Background(), key); source != "memory" {
 		t.Errorf("then it came from %q, want memory", source)
+	}
+}
+
+func TestOldRedisAnswersAreUsedAfterRestart(t *testing.T) {
+	addr := os.Getenv("LOCALDNS_TEST_REDIS")
+	if addr == "" {
+		t.Skip("LOCALDNS_TEST_REDIS is not set")
+	}
+	c := func() *Cache {
+		return NewCache(testConfig(t, fmt.Sprintf("redis: {address: %q, timeout: 1s}\ncache: {stale_ttl: 1s}", addr), "192.0.2.1"))
+	}
+	key := fmt.Sprintf("old-%d", time.Now().UnixNano())
+	first := c()
+	first.Set(key, reply(aRecord("a.test.", "10.0.0.1", 1)))
+	_ = first.Close()
+	time.Sleep(2500 * time.Millisecond)
+	second := c()
+	defer second.Close()
+	for _, want := range []string{"redis", "memory"} {
+		if m, stale, source := second.Get(context.Background(), key); m == nil || !stale || source != want {
+			t.Errorf("got %v stale=%v from %q, want an old answer from %s", m != nil, stale, source, want)
+		}
 	}
 }

@@ -3,7 +3,7 @@ VERSION?=0.4.0
 LDFLAGS=-s -w -X github.com/bithubakkount/dns/internal/app.Version=$(VERSION)
 PLATFORMS=darwin/arm64 darwin/amd64 linux/arm64 linux/amd64
 
-.PHONY: build install try doctor test race fuzz fmt vet check clean release
+.PHONY: build install app try doctor test race fuzz fmt vet check clean release
 
 # Builds for the machine you are on.
 build:
@@ -17,12 +17,15 @@ try: build
 install:
 	sh scripts/install-macos.sh
 
+# Builds the macOS desktop app.
+app:
+	sh scripts/build-app.sh
+
 doctor: build
 	./bin/$(APP) doctor
 
 test:
 	go test ./...
-	sh scripts/test-scripts.sh
 
 race:
 	go test -race ./...

@@ -7,6 +7,24 @@ tor: false
 # Block ads and trackers? Change it with: sudo localdns block on
 block_ads: false
 
+# Where the names come from: https:// addresses or full file paths. Keep this on
+# one line. Change it with: sudo localdns lists add <address>
+block_lists: ["https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts"]
+
+# Keep every answer at least this long, whatever the site says. Longer means fewer
+# requests, but also longer trouble when a site moves. "1s" follows each site.
+# Change it with: sudo localdns remember 1h
+remember: 1h
+
+# Check DNSSEC signatures here, so that not even the DNS provider can change
+# answers of signed domains. Costs extra requests for every new domain. Without
+# it the provider checks. Change it with: sudo localdns dnssec on
+dnssec: false
+
+# Count lookups per website, for "localdns activity" and the app. The list shows
+# what you do online. It stays in memory and is gone after a restart.
+record_names: false
+
 # Root is only used to open port 53. After that localdns becomes this user.
 user: nobody
 
@@ -30,15 +48,15 @@ upstreams:
 
 cache:
   max_entries: 20000
-  min_ttl: 1s
+  # Keeps the cache across restarts. Only root can read it, because it shows
+  # which sites were visited. "none" turns it off.
+  # file: /var/db/localdns/cache
   max_ttl: 24h
   stale_ttl: 30s       # serve an expired answer this long while refreshing it
   stale_if_error: 24h  # and this long when no server can be reached
 
 # Details for block_ads. A name covers its subdomains, and allow wins.
 # blocking:
-#   lists: # https:// addresses or full file paths
-#     - https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
 #   block: [annoying.example]
 #   allow: [needed.example]
 #   refresh: 24h
@@ -48,12 +66,12 @@ cache:
 #   corp.example: [10.0.0.1]
 #   lan: [192.168.1.1]
 
-# Optional: keeps the cache across restarts.
+# Optional: also keep the cache in Redis, for example to share it.
 # Whoever can write to Redis can redirect any site, so set a password. A server
 # on another machine is only accepted with a password and tls: true.
 # redis:
 #   address: 127.0.0.1:6379
-#   password: "..."
+#   password_file: /etc/localdns/redis-password   # chmod 600; or password: "..."
 
 acl:
   allow:

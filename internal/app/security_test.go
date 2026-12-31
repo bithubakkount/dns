@@ -16,6 +16,7 @@ func TestPrivateAddresses(t *testing.T) {
 		"10.1.2.3": true, "127.0.0.1": true, "192.168.1.1": true, "172.31.0.1": true, "169.254.169.254": true,
 		"0.0.0.0": true, "100.100.1.1": true, "::1": true, "::": true, "fd00::1": true, "fe80::1": true,
 		"::ffff:192.168.1.1": true, "64:ff9b::c0a8:101": true,
+		"2002:c0a8:101::1": true, "255.255.255.255": true, "224.0.0.251": true, "ff02::fb": true, "2002:101:101::1": false,
 		"1.1.1.1": false, "172.32.0.1": false, "2606:4700::1": false, "64:ff9b::101:101": false,
 	} {
 		if got := isPrivate(net.ParseIP(ip)); got != want {

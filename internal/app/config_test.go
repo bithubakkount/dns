@@ -43,7 +43,7 @@ func TestBuiltInDefaults(t *testing.T) {
 	if c.Listen.Address != "127.0.0.1" || c.Listen.Port != 53 || c.Upstreams.Transport != "doh" || c.Redis.Address != "" || c.Upstreams.SOCKS5Proxy != "" {
 		t.Errorf("got %+v", c)
 	}
-	if allowedIP(net.ParseIP("192.168.1.5"), c.ACL.Allow) || !allowedIP(net.ParseIP("127.0.0.1"), c.ACL.Allow) || !allowedIP(net.ParseIP("::1"), c.ACL.Allow) {
+	if acl := mustCIDRs(c.ACL.Allow...); allowedIP(net.ParseIP("192.168.1.5"), acl) || !allowedIP(net.ParseIP("127.0.0.1"), acl) || !allowedIP(net.ParseIP("::1"), acl) || allowedIP(net.ParseIP("127.0.0.1"), nil) {
 		t.Error("by default only this machine may ask")
 	}
 }
@@ -83,6 +83,7 @@ func TestInvalidConfigs(t *testing.T) {
 		"proxy without port":    {"upstreams: {transport: doh, socks5_proxy: tor}", "host:port"},
 		"remote Redis, plain":   {"redis: {address: \"192.168.1.9:6379\", password: x}", "tls: true"},
 		"remote Redis, no pass": {"redis: {address: \"cache.lan:6379\", tls: true}", "password"},
+		"relative cache file":   {"cache: {file: cache}", "full path"},
 		"plain http list":       {"blocking: {lists: [\"http://x.example/list\"]}", "https://"},
 		"forward to self":       {"forward: {corp.example: [127.0.0.1]}", "loop"},
 		"forward to nobody":     {"forward: {corp.example: []}", "at least one server"},
