@@ -159,7 +159,7 @@ if [ "$APP" = yes ]; then
   REOPEN=no
   if pkill -x localdns-app; then REOPEN=yes; fi
   rm -rf /Applications/localdns.app
-  cp -R bin/localdns.app /Applications/
+  mv bin/localdns.app /Applications/ # moved, or Spotlight would find two
   if [ "$REOPEN" = yes ]; then open /Applications/localdns.app || true; fi
   echo "The desktop app is in your Applications folder."
 fi

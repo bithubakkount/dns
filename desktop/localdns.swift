@@ -313,7 +313,7 @@ struct ContentView: View {
     @ObservedObject var model: Model
 
     static let width: CGFloat = 460
-    static let drawerWidth: CGFloat = 620
+    static let drawerWidth: CGFloat = 720
 
     private var open: Bool { model.drawer && model.installed }
 
@@ -680,7 +680,7 @@ struct WebsitesView: View {
                       Column(title: "Blocked", width: 65), Column(title: "Sent out", width: 70)]
         switch sheet {
         case .websites: return [Column(title: "Website", width: 250)] + counts
-        case .names: return [Column(title: "Name", width: 190), Column(title: "Kind", width: 70)] + counts
+        case .names: return [Column(title: "Name", width: 215), Column(title: "Kind", width: 125)] + counts
         case .kinds: return [Column(title: "Kind", width: 250), counts[0], counts[3]]
         }
     }

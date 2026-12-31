@@ -197,13 +197,7 @@ jobs:
           old="$(pgrep -x localdns-app)"
           sh scripts/install-macos.sh
           sleep 5 && new="$(pgrep -x localdns-app)" && test "$old" != "$new"
-      - name: Picture
-        run: |
-          app=/Applications/localdns.app/Contents/MacOS/localdns-app
-          "$app" --picture /tmp/p1.png Activity light drawer
-          "$app" --picture /tmp/p2.png Settings dark drawer names
-          screencapture -x /tmp/p3.png || true
-          for i in 1 2 3; do test ! -s /tmp/p$i.png || { sips -Z 1500 /tmp/p$i.png >/dev/null; echo "PNG$i $(base64 -i /tmp/p$i.png | tr -d '\n')"; }; done
+          test ! -e bin/localdns.app
       - name: Switching to Tor installs and starts it (needs the public Tor network)
         continue-on-error: true
         run: |
