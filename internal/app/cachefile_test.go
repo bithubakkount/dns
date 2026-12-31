@@ -142,3 +142,28 @@ func TestUnusableCacheFileDoesNotStopLocaldns(t *testing.T) {
 	s := cacheFileServer(t, "/dev/null/cache", up)
 	runOnce(t, s, func() { wantA(t, query(t, s, "a.test.", dns.TypeA), "10.0.0.1") })
 }
+
+// Even one changed bit must be noticed. It could be a digit of an address.
+func TestEveryDamagedByteIsNoticed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cache")
+	f, err := openCacheFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+	if err := f.save([]savedEntry{{"k", cacheEntry{Msg: []byte("203.0.113.1"), StaleAt: time.Now()}}}); err != nil {
+		t.Fatal(err)
+	}
+	good, _ := os.ReadFile(path)
+	for i := range good {
+		bad := append([]byte(nil), good...)
+		bad[i] ^= 1
+		if err := os.WriteFile(path, bad, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var got []savedEntry
+		if err := f.load(&got); err == nil {
+			t.Fatalf("byte %d was changed, and the file was used", i)
+		}
+	}
+}
