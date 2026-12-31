@@ -136,6 +136,9 @@ func (z *testZone) types(owner string) []uint16 {
 	}
 	if z.key != nil {
 		types = append(types, dns.TypeRRSIG)
+		if !z.nsec3 {
+			types = append(types, dns.TypeNSEC)
+		}
 	}
 	slices.Sort(types)
 	return types
@@ -155,7 +158,7 @@ func (z *testZone) denial() (out []dns.RR) {
 	if !z.nsec3 {
 		slices.SortFunc(names, compareNames)
 		for i, n := range names {
-			r := &dns.NSEC{Hdr: header(dns.Fqdn(n), dns.TypeNSEC, 300), NextDomain: dns.Fqdn(names[(i+1)%len(names)]), TypeBitMap: append(z.types(n), dns.TypeNSEC)}
+			r := &dns.NSEC{Hdr: header(dns.Fqdn(n), dns.TypeNSEC, 300), NextDomain: dns.Fqdn(names[(i+1)%len(names)]), TypeBitMap: z.types(n)}
 			out = append(out, z.signed([]dns.RR{r}, n)...)
 		}
 		return out
