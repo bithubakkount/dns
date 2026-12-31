@@ -83,6 +83,30 @@ because Homebrew's folders can be changed by any program you run.
 Firefox, the browser may ask its own server instead. Turn that off to use
 localdns. A VPN may also bring its own DNS.
 
+## How a lookup works
+
+```mermaid
+flowchart TD
+    A["A program asks for the address of a name"] --> B{"One of your own names,<br/>or only valid at home?"}
+    B -- yes --> Z["Answer"]
+    B -- no --> C{"On a block list?"}
+    C -- yes --> X["Answer that leads nowhere"]
+    C -- no --> D{"In memory and<br/>not expired?"}
+    D -- "yes: nothing is sent" --> Z
+    D -- no --> E{"Tor on?"}
+    E -- yes --> T["Tor"] --> P["DNS provider<br/>(DNS over HTTPS)"]
+    E -- "no: direct, encrypted" --> P
+    P --> F["Check the answer: signatures (DNSSEC, if on),<br/>unrelated records, private addresses"]
+    F -- wrong --> S["Error"]
+    F -- fine --> M["Remember it for at least an hour"] --> Z
+    M -. "every 5 minutes, and when stopping" .-> K[("File, for the<br/>next start")]
+    K -. "at the start" .-> D
+```
+
+Not in the picture: an answer that has just expired, or that is left from before a
+restart, is used at once and refreshed in the background. If no provider can be
+reached, answers up to a day past their time are used.
+
 ## Is it working?
 
 `localdns doctor` tests each step and says what to do about a failure:

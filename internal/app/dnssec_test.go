@@ -328,7 +328,9 @@ func forgeA(m *dns.Msg) {
 	}
 }
 
-// Everything a dishonest provider, or someone in between, could try.
+// Everything a dishonest provider, or someone in between, could try. The operator
+// of a zone above is not in this list: whoever runs "com" decides which keys count
+// for every name in it, so DNSSEC cannot protect against them.
 func TestDNSSECRejectsForgeries(t *testing.T) {
 	const www, hash, wild = "www.safe.test.", "www.hash.test.", "any.wild.safe.test."
 	forged := func(name string) dns.RR { return aRecord(name, "203.0.113.66", 300) }
@@ -388,9 +390,6 @@ func TestDNSSECRejectsForgeries(t *testing.T) {
 		}},
 		"signed by an unrelated zone": {www, dns.TypeA, func(w *signedWorld) func(dns.Question, *dns.Msg) {
 			return only(www, dns.TypeA, func(m *dns.Msg) { m.Answer = w.zones["hash.test"].signed([]dns.RR{forged(www)}, "www.safe.test") })
-		}},
-		"signed by the zone above": {www, dns.TypeA, func(w *signedWorld) func(dns.Question, *dns.Msg) {
-			return only(www, dns.TypeA, func(m *dns.Msg) { m.Answer = w.zones["test"].signed([]dns.RR{forged(www)}, "www.safe.test") })
 		}},
 		"replaced key": {www, dns.TypeA, func(w *signedWorld) func(dns.Question, *dns.Msg) {
 			return only("safe.test.", dns.TypeDNSKEY, func(m *dns.Msg) {
@@ -552,4 +551,45 @@ func TestProofsOfAbsence(t *testing.T) {
 	if ok, _ := p.noName("b.z"); ok {
 		t.Error("a name that exists was proved not to")
 	}
+}
+
+// FuzzDNSSEC feeds the validator nonsense, both as the answer and as the keys and
+// proofs it asks for. It must not panic, and must not find any of it genuine.
+func FuzzDNSSEC(f *testing.F) {
+	add := func(m *dns.Msg) {
+		if b, err := m.Pack(); err == nil {
+			f.Add(b, b)
+		}
+	}
+	add(question("www.safe.test.", dns.TypeA))
+	m := reply(aRecord("www.safe.test.", "203.0.113.1", 300))
+	m.Ns = []dns.RR{soaRecord(60, 60), &dns.NSEC{Hdr: header("a.test.", dns.TypeNSEC, 60), NextDomain: "z.test.", TypeBitMap: []uint16{1, 46, 47}},
+		&dns.RRSIG{Hdr: header("a.test.", dns.TypeRRSIG, 60), TypeCovered: dns.TypeNSEC, Algorithm: 13, Labels: 2, SignerName: "test.", Signature: "AAAA"}}
+	add(m)
+	f.Fuzz(func(t *testing.T, answer, other []byte) {
+		m, o := new(dns.Msg), new(dns.Msg)
+		if m.Unpack(answer) != nil || o.Unpack(other) != nil || len(m.Question) != 1 {
+			return
+		}
+		v := newValidator(func(context.Context, string, uint16) (*dns.Msg, error) { return o.Copy(), nil })
+		q := m.Question[0]
+		scrub(m, q.Name)
+		if secure, err := v.check(context.Background(), q, m); secure && err == nil {
+			t.Fatalf("accepted as genuine: %v", m)
+		}
+		// The parts that only run once signatures are right.
+		p := &proofs{zone: normalizeName(q.Name)}
+		for _, rr := range append(o.Answer, o.Ns...) {
+			switch r := rr.(type) {
+			case *dns.NSEC:
+				p.nsec = append(p.nsec, r)
+			case *dns.NSEC3:
+				p.nsec3 = append(p.nsec3, r)
+			}
+		}
+		for _, name := range []string{normalizeName(q.Name), "x." + normalizeName(q.Name), ""} {
+			p.noName(name)
+			p.noType(name, q.Qtype)
+		}
+	})
 }

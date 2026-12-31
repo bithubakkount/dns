@@ -34,6 +34,7 @@ jobs:
         env:
           LOCALDNS_TEST_REDIS: 127.0.0.1:6379
       - run: go test ./internal/app -run xxx -fuzz FuzzDNSInput -fuzztime 30s
+      - run: go test ./internal/app -run xxx -fuzz FuzzDNSSEC -fuzztime 60s
 
   macos:
     runs-on: macos-latest

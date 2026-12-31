@@ -540,7 +540,13 @@ func (s *Server) refresh(key string, q dns.Question, do, cd bool) {
 	_, _, _ = s.group.Do(key, func() (interface{}, error) { return s.resolve(ctx, key, q, do, cd) })
 }
 
-func (s *Server) resolve(ctx context.Context, key string, q dns.Question, do, cd bool) (*dns.Msg, error) {
+func (s *Server) resolve(ctx context.Context, key string, q dns.Question, do, cd bool) (msg *dns.Msg, err error) {
+	defer func() { // also runs in the background, where nothing else would catch it
+		if p := recover(); p != nil {
+			s.logger.Error("bug: a lookup could not be handled", "panic", p, "stack", string(debug.Stack()))
+			msg, err = nil, errors.New("internal error")
+		}
+	}()
 	if s.failedRecently(key) {
 		return nil, errors.New("this lookup failed a moment ago")
 	}
