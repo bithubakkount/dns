@@ -1,0 +1,23 @@
+name: look
+on: {push: {branches: [tor-included]}}
+permissions: {contents: read}
+jobs:
+  look:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with: {go-version: stable}
+      - run: |
+          set +e
+          make build; sh scripts/get-tor.sh /tmp/t >/dev/null; cat /tmp/t/README.txt
+          sudo mkdir -p /Library/PrivilegedHelperTools; sudo cp -R /tmp/t /Library/PrivilegedHelperTools/localdns-tor; sudo chown -R root:wheel /Library/PrivilegedHelperTools/localdns-tor
+          sudo ./bin/localdns tor install
+          P=/Library/LaunchDaemons/io.github.bithubakkount.localdns.tor.plist; cat $P; plutil $P; ls -ldn /var/db/localdns-tor
+          sudo launchctl enable system/io.github.bithubakkount.localdns.tor; sudo launchctl bootstrap system $P; sleep 8
+          sudo launchctl print system/io.github.bithubakkount.localdns.tor | grep -E 'state|exit|runs|reason'
+          echo "--- log"; sudo cat /var/db/localdns-tor/log
+          echo "--- by hand"; T=/Library/PrivilegedHelperTools/localdns-tor/tor
+          sudo launchctl bootout system/io.github.bithubakkount.localdns.tor; sleep 2
+          (sudo -u nobody $T --defaults-torrc /dev/null -f /dev/null --SocksPort 127.0.0.1:9050 --ClientOnly 1 --DataDirectory /var/db/localdns-tor --Log "notice stdout" & sleep 15; sudo pkill -f localdns-tor/tor) 2>&1 | head -40
+          exit 0
