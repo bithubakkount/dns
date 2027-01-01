@@ -8,6 +8,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -31,8 +32,8 @@ const torPlist = `<?xml version="1.0" encoding="UTF-8"?>
   <key>ProgramArguments</key>
   <array>
     <string>%[1]s/tor</string>
-    <string>--defaults-torrc</string><string>/dev/null</string>
-    <string>-f</string><string>/dev/null</string>
+    <string>--defaults-torrc</string><string>%[1]s/torrc</string>
+    <string>-f</string><string>%[1]s/torrc</string>
     <string>--SocksPort</string><string>%[3]s</string>
     <string>--ClientOnly</string><string>1</string>
     <string>--DataDirectory</string><string>%[2]s</string>
@@ -140,7 +141,13 @@ func (m *Mac) syncTor(cfg Config) error {
 		}
 		time.Sleep(m.pause)
 	}
-	return fmt.Errorf("Tor does not start; see %s/log", m.torData)
+	reason := "it wrote no log"
+	if b, err := os.ReadFile(filepath.Join(m.torData, "log")); err == nil {
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		reason = strings.Join(lines[max(0, len(lines)-3):], "\n")
+	}
+	_ = m.stopTor() // or macOS would try forever
+	return fmt.Errorf("Tor does not start:\n%s", reason)
 }
 
 func (m *Mac) stopTor() error {

@@ -28,6 +28,9 @@ for name in tor libevent openssl; do install -m 644 "$WORK/aarch64/docs/$name.tx
 curl -fsSL --retry 3 -o "$OUT/license-gpl-3.0.txt" https://www.gnu.org/licenses/gpl-3.0.txt
 echo "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  $OUT/license-gpl-3.0.txt" | shasum -a 256 -c -
 chmod 644 "$OUT/license-gpl-3.0.txt"
+# Without this, Tor would also read settings from wherever it was built.
+echo "# The settings are in io.github.bithubakkount.localdns.tor.plist" > "$OUT/torrc"
+chmod 644 "$OUT/torrc"
 cat > "$OUT/README.txt" <<END
 This is Tor's network program from the Tor Expert Bundle $TOR_BUNDLE, https://www.torproject.org
 It is not Tor Browser. It is unmodified, except that the versions for Apple and

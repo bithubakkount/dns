@@ -81,6 +81,25 @@ func TestIncludedTorOnlyRunsWhenChosen(t *testing.T) {
 	}
 }
 
+func TestTorThatDoesNotStartIsStoppedAndExplained(t *testing.T) {
+	f, m, _ := newFakeMac(t)
+	withTor(t, f, m)
+	m.listening = func(string) bool { return false }
+	if err := m.InstallTor(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.torData, "log"), []byte("a\nb\nc\nthe reason\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := m.Start(torConfig(t, true), "Wi-Fi")
+	if err == nil || !strings.Contains(err.Error(), "the reason") || f.tor {
+		t.Errorf("got %v, still running: %v", err, f.tor)
+	}
+	if f.dns["Wi-Fi"] == "127.0.0.1" {
+		t.Error("the DNS settings changed")
+	}
+}
+
 func TestOwnTorIsLeftAlone(t *testing.T) {
 	f, m, _ := newFakeMac(t)
 	withTor(t, f, m)
