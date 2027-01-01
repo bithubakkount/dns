@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -199,11 +198,11 @@ func ChooseTor(out io.Writer, path string, on, hints bool) error {
 	if !hints {
 		return nil
 	}
-	if conn, err := net.DialTimeout("tcp", cfg.Upstreams.SOCKS5Proxy, time.Second); err == nil {
-		_ = conn.Close()
-	} else {
+	// The included Tor is started by the restart.
+	if !listening(cfg.Upstreams.SOCKS5Proxy) && !exists(macTorPlist) {
 		fmt.Fprintf(out, "Tor is NOT running at %s, and nothing will resolve until it is.\n"+
-			"On macOS: brew install tor && brew services start tor\n", cfg.Upstreams.SOCKS5Proxy)
+			"On macOS, sudo localdns restart starts it after sudo localdns tor install, if you used the\n"+
+			"downloaded installer. Otherwise: brew install tor && brew services start tor\n", cfg.Upstreams.SOCKS5Proxy)
 	}
 	return nil
 }

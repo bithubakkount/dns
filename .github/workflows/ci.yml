@@ -3,6 +3,7 @@ on:
   push:
     branches: [master]
   pull_request:
+  workflow_dispatch:
   schedule:
     - cron: "17 6 * * 1" # weekly, to notice new vulnerabilities
 
@@ -235,6 +236,28 @@ jobs:
           pgrep -x localdns-app
           stat -f '%Su %Lp' /Library/PrivilegedHelperTools/localdns /Library/LaunchDaemons/io.github.bithubakkount.localdns.plist | tee /dev/stderr | grep -v '^root [67][45][45]$' && exit 1
           curl -fsS -o /dev/null https://example.com
+      - name: The included Tor does nothing until it is installed and turned on
+        run: |
+          app=/Applications/localdns.app/Contents/MacOS/localdns-app
+          tor=/Library/PrivilegedHelperTools/localdns-tor
+          brew services stop tor 2>/dev/null || true
+          brew uninstall tor 2>/dev/null || true
+          file "$tor/tor" | grep x86_64 && ls -l "$tor"
+          "$app" --status | tee /dev/stderr | grep 'tor_included=true tor_installed=false'
+          sudo localdns tor install
+          "$app" --status | grep 'tor=false .*tor_installed=true'
+          ! pgrep -f localdns-tor/tor
+          sudo localdns tor on && sudo localdns restart
+          ps -axo user,command | grep '[l]ocaldns-tor/tor' | tee /dev/stderr | grep '^nobody'
+          lsof -nP -iTCP:9050 -sTCP:LISTEN || sudo lsof -nP -iTCP:9050 -sTCP:LISTEN
+          # Needs the public Tor network, which may be down.
+          for _ in $(seq 1 12); do dig +time=10 +tries=1 example.net | grep 'status: NOERROR' && break || sleep 5; done
+          sudo tail -5 /var/db/localdns-tor/log
+          ! sudo localdns tor remove
+          sudo localdns stop && sleep 2 && ! pgrep -f localdns-tor/tor
+          sudo localdns tor off && sudo localdns start
+          ! pgrep -f localdns-tor/tor
+          sudo localdns tor remove && test ! -e /var/db/localdns-tor
       - name: Updating with it keeps the settings, and off stays off
         run: |
           app=/Applications/localdns.app/Contents/MacOS/localdns-app
@@ -246,7 +269,7 @@ jobs:
           "$app" --status | tee /dev/stderr | grep 'running=false in_use=false'
           curl -fsS -o /dev/null https://example.com
           sudo localdns start && sudo localdns uninstall && sleep 2
-          test ! -e /Applications/localdns.app && test ! -e /etc/localdns
+          test ! -e /Applications/localdns.app && test ! -e /etc/localdns && test ! -e /Library/PrivilegedHelperTools/localdns-tor
           ! pkgutil --pkg-info io.github.bithubakkount.localdns.pkg
           curl -fsS -o /dev/null https://example.org
       - if: failure()
@@ -282,6 +305,16 @@ jobs:
           go-version: stable
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
+  # Fails when there is a newer Tor, so that GitHub sends an e-mail about it.
+  tor-version:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh scripts/check-tor.sh
+
   # Publishes the installer when master has a version that is not published yet.
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
@@ -305,7 +338,8 @@ jobs:
           sh scripts/build-package.sh
           awk -v h="## Changes in $version" '$0 == h {on=1; next} /^## / {on=0} on' README.md > /tmp/notes
           printf '\nHow to open it: https://github.com/%s#download\n' "$GITHUB_REPOSITORY" >> /tmp/notes
-          gh release create "v$version" bin/localdns.pkg --target "$GITHUB_SHA" --title "localdns $version" --notes-file /tmp/notes
+          sh scripts/get-tor-source.sh bin/tor
+          gh release create "v$version" bin/localdns.pkg bin/tor-source.tar --target "$GITHUB_SHA" --title "localdns $version" --notes-file /tmp/notes
           # Find and download it as the app does.
           sudo installer -pkg bin/localdns.pkg -target /
           sleep 5 && /Applications/localdns.app/Contents/MacOS/localdns-app --test-update 0.0.1

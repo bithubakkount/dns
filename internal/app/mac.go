@@ -51,6 +51,10 @@ type Mac struct {
 	probe     func(cfg Config, name string) error
 	pause     time.Duration
 	installed []string // everything that Uninstall removes
+
+	torDir, torData, torPlist string
+	listening                 func(addr string) bool
+	chown                     func(path string) error
 }
 
 // NewMac returns the controls for this computer, or an error elsewhere.
@@ -59,7 +63,8 @@ func NewMac(out io.Writer) (*Mac, error) {
 		return nil, errors.New("start, stop and restart are only available on macOS")
 	}
 	return &Mac{Out: out, previous: macPrevious, plist: macPlist, pause: time.Second, probe: probe,
-		installed: []string{macPlist, macTool, "/usr/local/bin/localdns", "/var/db/localdns", "/var/log/localdns.log", "/etc/localdns", macApp},
+		torDir: macTorDir, torData: macTorData, torPlist: macTorPlist, listening: listening, chown: giveToNobody,
+		installed: []string{macPlist, macTool, macTorPlist, macTorDir, macTorData, "/usr/local/bin/localdns", "/var/db/localdns", "/var/log/localdns.log", "/etc/localdns", macApp},
 		run: func(name string, args ...string) (string, error) {
 			b, err := exec.Command(systemTools[name], args...).CombinedOutput()
 			return strings.TrimSpace(string(b)), err
@@ -88,6 +93,21 @@ func (m *Mac) loaded() bool {
 	return err == nil
 }
 
+// load registers a service with macOS, which also starts it.
+func (m *Mac) load(plist string, loaded func() bool) error {
+	for try := 0; !loaded(); try++ {
+		out, err := m.run("launchctl", "bootstrap", "system", plist)
+		if err == nil {
+			break
+		}
+		if try == 10 { // a job that is still stopping cannot be loaded yet
+			return fmt.Errorf("launchctl bootstrap: %s", out)
+		}
+		time.Sleep(m.pause)
+	}
+	return nil
+}
+
 func (m *Mac) waitFor(cfg Config, name string, limit time.Duration) error {
 	var err error
 	for waited := time.Duration(0); waited <= limit; waited += time.Second {
@@ -109,15 +129,11 @@ func (m *Mac) Start(cfg Config, service string) error {
 	if out, err := m.run("launchctl", "enable", macService); err != nil {
 		return fmt.Errorf("launchctl enable: %s", out)
 	}
-	for try := 0; !m.loaded(); try++ {
-		out, err := m.run("launchctl", "bootstrap", "system", m.plist)
-		if err == nil {
-			break
-		}
-		if try == 10 { // a job that is still stopping cannot be loaded yet
-			return fmt.Errorf("launchctl bootstrap: %s", out)
-		}
-		time.Sleep(m.pause)
+	if err := m.syncTor(cfg); err != nil {
+		return err
+	}
+	if err := m.load(m.plist, m.loaded); err != nil {
+		return err
 	}
 	if err := m.waitFor(cfg, CheckName, 15*time.Second); err != nil {
 		if other := m.portUser(); other != "" {
@@ -195,6 +211,9 @@ func (m *Mac) Stop(cfg Config) error {
 	if out, err := m.run("launchctl", "disable", macService); err != nil {
 		return fmt.Errorf("launchctl disable: %s", out)
 	}
+	if err := m.stopTor(); err != nil {
+		return err
+	}
 	m.say("localdns is stopped")
 	return nil
 }
@@ -223,6 +242,9 @@ func (m *Mac) Restart(cfg Config) error {
 	if !m.loaded() {
 		m.say("localdns is not running; the change applies when it starts")
 		return nil
+	}
+	if err := m.syncTor(cfg); err != nil {
+		return err
 	}
 	if out, err := m.run("launchctl", "kickstart", "-k", macService); err != nil {
 		return fmt.Errorf("launchctl kickstart: %s", out)
@@ -352,32 +374,32 @@ func (m *Mac) save(all map[string][]string) error {
 
 // Status is what the desktop app shows.
 type Status struct {
-	Version     string    `json:"version"`
-	Running     bool      `json:"running"`
-	InUse       bool      `json:"in_use"` // this computer asks localdns
-	Tor         bool      `json:"tor"`
-	TorReady    bool      `json:"tor_ready"` // something listens at the Tor address
-	BlockAds    bool      `json:"block_ads"`
-	BlockLists  []string  `json:"block_lists"`
-	Remember    int64     `json:"remember_seconds"`
-	RecordNames bool      `json:"record_names"`
-	DNSSEC      bool      `json:"dnssec"`
-	Stats       *Stats    `json:"stats,omitempty"`
-	Activity    *Activity `json:"activity,omitempty"`
+	Version      string    `json:"version"`
+	Running      bool      `json:"running"`
+	InUse        bool      `json:"in_use"` // this computer asks localdns
+	Tor          bool      `json:"tor"`
+	TorReady     bool      `json:"tor_ready"`     // something listens at the Tor address
+	TorIncluded  bool      `json:"tor_included"`  // came with the installer
+	TorInstalled bool      `json:"tor_installed"` // and is set up
+	BlockAds     bool      `json:"block_ads"`
+	BlockLists   []string  `json:"block_lists"`
+	Remember     int64     `json:"remember_seconds"`
+	RecordNames  bool      `json:"record_names"`
+	DNSSEC       bool      `json:"dnssec"`
+	Stats        *Stats    `json:"stats,omitempty"`
+	Activity     *Activity `json:"activity,omitempty"`
 }
 
 // GetStatus reads the settings in cfg and asks the running localdns, if any.
 func GetStatus(cfg Config) Status {
 	st := Status{Version: Version, Tor: cfg.Tor, BlockAds: cfg.BlockAds, BlockLists: cfg.BlockLists,
-		Remember: int64(cfg.Remember.Std().Seconds()), RecordNames: cfg.RecordNames, DNSSEC: cfg.DNSSEC}
+		Remember: int64(cfg.Remember.Std().Seconds()), RecordNames: cfg.RecordNames, DNSSEC: cfg.DNSSEC,
+		TorIncluded: exists(filepath.Join(macTorDir, "tor")), TorInstalled: exists(macTorPlist)}
 	proxy := cfg.Upstreams.SOCKS5Proxy
 	if proxy == "" {
 		proxy = DefaultTorProxy
 	}
-	if conn, err := net.DialTimeout("tcp", proxy, time.Second); err == nil {
-		_ = conn.Close()
-		st.TorReady = true
-	}
+	st.TorReady = listening(proxy)
 	if probe(cfg, CheckName) != nil {
 		return st
 	}

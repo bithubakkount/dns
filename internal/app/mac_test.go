@@ -19,6 +19,9 @@ type fakeMac struct {
 	fail    string // command to fail
 	lsof    string
 	resolve map[string]bool
+
+	tor, ownTor bool // the included one, the user's own one
+	torLoads    int
 }
 
 func newFakeMac(t *testing.T) (*fakeMac, *Mac, *bytes.Buffer) {
@@ -44,6 +47,20 @@ func (f *fakeMac) run(name string, args ...string) (string, error) {
 	}
 	if f.fail != "" && strings.HasPrefix(cmd, f.fail) {
 		return "it broke", errors.New("exit 1")
+	}
+	if strings.Contains(cmd, ".tor") {
+		switch args[0] {
+		case "print":
+			if !f.tor {
+				return "", errors.New("not found")
+			}
+		case "bootstrap":
+			f.tor = true
+			f.torLoads++
+		case "bootout":
+			f.tor = false
+		}
+		return "", nil
 	}
 	switch args[0] {
 	case "-nP":
