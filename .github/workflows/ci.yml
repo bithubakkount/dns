@@ -236,13 +236,6 @@ jobs:
           pgrep -x localdns-app
           stat -f '%Su %Lp' /Library/PrivilegedHelperTools/localdns /Library/LaunchDaemons/io.github.bithubakkount.localdns.plist | tee /dev/stderr | grep -v '^root [67][45][45]$' && exit 1
           curl -fsS -o /dev/null https://example.com
-      - name: TEMPORARY
-        run: |
-          sh scripts/check-tor.sh
-          sed -i '' 's/^TOR_BUNDLE=.*/TOR_BUNDLE=16.0.3/' desktop/package/tor.version
-          ! sh scripts/check-tor.sh
-          git checkout desktop/package/tor.version
-          sh scripts/get-tor-source.sh bin/tor && ls -l bin
       - name: The included Tor does nothing until it is installed and turned on
         run: |
           app=/Applications/localdns.app/Contents/MacOS/localdns-app
